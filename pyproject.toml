@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swordunlock"
+version = "0.9.0"
+description = "Pure-USB Pimax Sword hardware research toolkit, open-source 16-channel ATtiny1617 capacitive finger-tracking firmware (CAP1617v1), and 1000 Hz live visualizer"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MITNC-1.0" }
+authors = [{ name = "phystools" }]
+dependencies = []
+
+[project.urls]
+Homepage = "https://phystools.github.io/swordunlock/"
+Repository = "https://github.com/phystools/swordunlock"
+Documentation = "https://phystools.github.io/swordunlock/"
+
+[tool.setuptools.packages.find]
+where = ["host"]

@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 386" role="img" aria-label="ATtiny1617 16 KB Flash Layout &amp; Hardware Fuse Map">
+  <defs>
+    <style>
+      .t-title { font: 700 20px 'Roboto', system-ui, sans-serif; fill: #2d3139; }
+      .t-sub   { font: 400 13px 'Roboto', system-ui, sans-serif; fill: #7b8498; }
+      .t-h     { font: 700 14px 'Roboto', system-ui, sans-serif; fill: #2d3139; }
+      .t-b     { font: 400 12px 'Roboto', system-ui, sans-serif; fill: #555d6e; }
+      .t-m     { font: 500 11.5px 'Roboto Mono', monospace; fill: #2d3139; }
+      .t-ms    { font: 500 10.5px 'Roboto Mono', monospace; fill: #7b8498; }
+      .t-tag   { font: 700 10.5px 'Roboto Mono', monospace; }
+    </style>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#5c6bc0"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#3ca39a"/>
+    </marker>
+    <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#98a2b3"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="386" rx="14" fill="#ffffff"/>
+  <text x="36" y="42" class="t-title">ATtiny1617 16 KB Flash Layout &amp; Hardware Fuse Map</text>
+  <text x="36" y="64" class="t-sub">Live-extracted from silicon (0x0000..0x3FFF + 0x1280..0x128A): factory bootloader is hardware write-protected by BOOTEND = 8</text>
+  <rect x="36" y="102" width="320" height="118" rx="12" fill="#fbf4e6" stroke="#c98a2c" stroke-width="1.8"/>
+  <text x="54" y="128" class="t-tag" fill="#c98a2c">BOOT SECTION · HW PROTECTED</text>
+  <text x="54" y="152" class="t-h">Factory STK500v1 Bootloader</text>
+  <text x="54" y="172" class="t-ms">0x0000..0x0653 (1,620 B active)</text>
+  <text x="54" y="190" class="t-ms">0x0654..0x07FF (0xFF padding)</text>
+  <text x="54" y="208" class="t-tag" fill="#c98a2c">BOOTEND = 8 (2,048 B) · NEVER TOUCHED</text>
+  <rect x="370" y="102" width="366" height="118" rx="12" fill="#e6f5f3" stroke="#3ca39a" stroke-width="2"/>
+  <text x="388" y="128" class="t-tag" fill="#3ca39a">APPLICATION · SWORDUNLOCK CAP1617v1</text>
+  <text x="388" y="152" class="t-h">Open-Source 16-Ch Capsense FW</text>
+  <text x="388" y="172" class="t-ms">Entry: 0x0800 (bootloader icall 0x0400)</text>
+  <text x="388" y="190" class="t-ms">0x0800..0x117F (2,432 B · 38 × 64 B pages)</text>
+  <text x="388" y="208" class="t-tag" fill="#3ca39a">Was 100% blank 0xFF from Pimax factory!</text>
+  <rect x="750" y="102" width="414" height="118" rx="12" fill="#f6f7fa" stroke="#dce1ec" stroke-dasharray="6 4"/>
+  <text x="768" y="128" class="t-tag" fill="#7b8498">FREE APPLICATION FLASH (11.6 KB)</text>
+  <text x="768" y="152" class="t-h">Erased 0xFF Headroom</text>
+  <text x="768" y="172" class="t-ms">0x1180..0x3FFF (11,904 B available)</text>
+  <text x="768" y="190" class="t-b">Room for custom gesture classifiers, per-finger</text>
+  <text x="768" y="208" class="t-b">filtering, or SteamVR skeletal curl mapping</text>
+  <text x="36" y="262" class="t-h">Live-Verified Silicon Fuses (0x1280..0x128A)</text>
+  <rect x="36" y="278" width="152" height="82" rx="10" fill="#f6f7fa" stroke="#dce1ec"/>
+  <text x="48" y="300" class="t-ms">WDTCFG</text>
+  <text x="48" y="324" class="t-h" fill="#7b8498">0x00</text>
+  <text x="48" y="346" class="t-ms">WDT Disabled</text>
+  <rect x="198" y="278" width="152" height="82" rx="10" fill="#f6f7fa" stroke="#dce1ec"/>
+  <text x="210" y="300" class="t-ms">BODCFG</text>
+  <text x="210" y="324" class="t-h" fill="#7b8498">0x00</text>
+  <text x="210" y="346" class="t-ms">BOD Disabled</text>
+  <rect x="360" y="278" width="152" height="82" rx="10" fill="#f6f7fa" stroke="#dce1ec"/>
+  <text x="372" y="300" class="t-ms">OSCCFG</text>
+  <text x="372" y="324" class="t-h" fill="#555d6e">0x02</text>
+  <text x="372" y="346" class="t-ms">20 MHz / 2 = 10 MHz</text>
+  <rect x="522" y="278" width="152" height="82" rx="10" fill="#edf0fc" stroke="#5c6bc0"/>
+  <text x="534" y="300" class="t-ms">SYSCFG0</text>
+  <text x="534" y="324" class="t-h" fill="#5c6bc0">0xF6</text>
+  <text x="534" y="346" class="t-ms">RSTPINCFG = UPDI</text>
+  <rect x="684" y="278" width="152" height="82" rx="10" fill="#f6f7fa" stroke="#dce1ec"/>
+  <text x="696" y="300" class="t-ms">APPEND</text>
+  <text x="696" y="324" class="t-h" fill="#555d6e">0x00</text>
+  <text x="696" y="346" class="t-ms">Full App Code</text>
+  <rect x="846" y="278" width="152" height="82" rx="10" fill="#fbf4e6" stroke="#c98a2c"/>
+  <text x="858" y="300" class="t-ms">BOOTEND</text>
+  <text x="858" y="324" class="t-h" fill="#c98a2c">0x08</text>
+  <text x="858" y="346" class="t-ms">2,048 B Protected</text>
+  <rect x="1008" y="278" width="152" height="82" rx="10" fill="#e6f5f3" stroke="#3ca39a"/>
+  <text x="1020" y="300" class="t-ms">LOCKBIT</text>
+  <text x="1020" y="324" class="t-h" fill="#3ca39a">0xC5</text>
+  <text x="1020" y="346" class="t-ms">UNLOCKED</text>
+</svg>

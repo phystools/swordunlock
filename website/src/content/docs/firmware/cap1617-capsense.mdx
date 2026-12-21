@@ -1,0 +1,64 @@
+---
+title: CAP1617v1 Capsense Firmware
+description: Open-source 16-channel differential CVD and 15x15 mutual-capacitance finger-tracking firmware for the Pimax Sword ATtiny1617
+---
+
+`firmware/attiny1617/attiny1617_capsense.c` (**`CAP1617v1`**) is a clean-room, open-source C firmware targeting the **Atmel/Microchip `ATtiny1617`** (`avrxmega3`, `24-VQFN`, `10 MHz` internal clock) linked directly at **`0x0800`** — immediately after Pimax's hardware-protected `BOOTEND = 8` factory `STK500v1` bootloader (`0x0000..0x07FF`).
+
+Compiled size is **`2,432 B`** (`38 × 64 B` aligned flash pages, `0x0800..0x117F`), leaving **`11,904 B`** (`11.6 KB`) of free flash headroom for custom filtering or on-chip skeletal gesture mapping.
+
+---
+
+## 1. Differential Hardware CVD Sensing Physics
+
+Instead of relying on proprietary binary blobs (Microchip QTouch libraries), `CAP1617v1` drives the `ATtiny1617`'s dual hardware 10-bit ADCs (**`ADC0`** at `0x0600` and **`ADC1`** at `0x0640`) directly using **Differential Capacitive Voltage Divider (CVD)** charge transfer:
+
+<img class="su-fig-light" src="/swordunlock/figures/fig5_cvd_physics_light.svg" alt="Differential hardware CVD capacitive sensing physics diagram" />
+<img class="su-fig-dark" src="/swordunlock/figures/fig5_cvd_physics_dark.svg" alt="Differential hardware CVD capacitive sensing physics diagram" />
+
+For every electrode channel:
+
+1. **Phase A (Pad LOW, $C_{\text{hold}}$ HIGH):** Discharge the handle electrode $C_{\text{ext}}$ to $0\text{ V}$ while charging the internal ADC sample-and-hold capacitor $C_{\text{hold}}$ to $V_{\text{DD}}$. Float the pad and connect the ADC multiplexer so charge shares through the `0201` series damping resistor:
+   $$V_A = V_{\text{DD}} \cdot \frac{C_{\text{hold}}}{C_{\text{hold}} + C_{\text{ext}} + \Delta C_{\text{finger}}}$$
+2. **Phase B (Pad HIGH, $C_{\text{hold}}$ LOW):** Charge the handle electrode to $V_{\text{DD}}$ while discharging $C_{\text{hold}}$ to `GND` (`MUXPOS = 0x1F`). Float the pad and connect the ADC multiplexer:
+   $$V_B = V_{\text{DD}} \cdot \frac{C_{\text{ext}} + \Delta C_{\text{finger}}}{C_{\text{hold}} + C_{\text{ext}} + \Delta C_{\text{finger}}}$$
+3. **Differential Oversampled Sum ($N = 8\text{..}32$ cycles):**
+   $$\text{Raw}[\text{ch}] = \sum_{k=1}^{N} \left(1023 + V_B^{(k)} - V_A^{(k)}\right)$$
+
+Why differential CVD excels on a battery-powered VR controller:
+- **Common-mode EMI rejection:** 50/60 Hz mains hum and radio switching noise add equally to $V_A$ and $V_B$ and cancel cleanly in $V_B - V_A$.
+- **Ratiometric to $V_{\text{DD}}$:** Because the ADC reference is $V_{\text{DD}}$, the measurement is independent of Li-Po battery discharge voltage (`4.2 V -> 3.5 V`).
+- **2× Signal Gain &amp; Monotonic Linearity:** Touching or hovering a finger near the handle always increases $\text{Raw}[\text{ch}]$ monotonically, with `8×`–`32×` oversampling delivering ~14-bit effective resolution.
+
+---
+
+## 2. All 16 Scanned Handle Electrodes
+
+`CAP1617v1` scans every available I/O pin on the 24-VQFN `ATtiny1617` **without ever touching `PA0` (UPDI), `PA1` (TXD), `PA2` (RXD), or `PB3` (`BOOT_EN`)**:
+
+| Channel | Pin | Hardware Engine | `MUXPOS` | Mode |
+|---:|---|---|---:|---|
+| `CH0..CH4` | `PA3, PA4, PA5, PA6, PA7` | `ADC0` (`0x0600`) | `AIN3..AIN7` | Differential CVD |
+| `CH5..CH8` | `PB5, PB4, PB1, PB0` | `ADC0` (`0x0600`) | `AIN8..AIN11` | Differential CVD |
+| `CH9..CH14` | `PC0, PC1, PC2, PC3, PC4, PC5` | `ADC1` (`0x0640`) | `AIN6..AIN11` | Differential CVD |
+| `CH15` | `PB2` | `10 MHz` CPU Loop | Digital I/O | High-speed RC charge-time sensor |
+
+---
+
+## 3. Pure-USB 4-Hop Pipeline & Wire Protocol
+
+`CAP1617v1` is strictly **polled (zero unsolicited TX)** over `USART0` Alternate (`PA1`/`PA2`, `38,400 bps` 8N1) so it never congests `nRF52832` `P0.24` or interferes with bootloader handshakes:
+
+<img class="su-fig-light" src="/swordunlock/figures/fig3_usb_bridge_chain_light.svg" alt="Pure-USB 4-hop capacitive telemetry pipeline and 37-byte response frame" />
+<img class="su-fig-dark" src="/swordunlock/figures/fig3_usb_bridge_chain_dark.svg" alt="Pure-USB 4-hop capacitive telemetry pipeline and 37-byte response frame" />
+
+| Command Byte(s) | Function | Response Format |
+|---|---|---|
+| `'?'` (`0x3F`) | Identify firmware | `"CAP1617v1\n"` (`10 B`) |
+| `'S'` (`0x53`) | Full 16-channel differential self-cap CVD scan (`~10.5 ms`) | `37 B`: `[0xAA, 0x55, seq, 16, u16_le × 16, xor_crc]` |
+| `'M'` (`0x4D`), `tx` (`0..14`) | `15 × 15` mutual-capacitance row scan (drives `tx` rail-to-rail, samples all 15 RX electrodes) | `35 B`: `[0xAA, 0x56, tx, 15, u16_le × 15, xor_crc]` |
+| `'D'` (`0x44`), `ch` (`0..14`) | Single-electrode raw diagnostic (`vA`, `vB`, `vDC`, `PORTA/B/C.IN`) for direct `pF` estimation | `14 B`: `[0xAA, 0x57, ch, 0, vA:u16, vB:u16, vDC:u16, PA, PB, PC, xor_crc]` |
+| `'C'` (`0x43`), `N`, `ctrlc`, `sc`, `grd` | Live runtime ADC tuning (`oversamples`, `SAMPCAP`/`PRESC`, `SAMPCTRL`, inactive-channel grounding vs floating) | `6 B`: `[0xAA, 0x58, N, ctrlc, sc, grd]` |
+| `'B'` (`0x42`), `0xEE`, `0x55` | Software bootloader escape (`RSTCTRL.SWRR = 1`) | Reboots straight into factory `STK500v1` bootloader |
+
+In addition to `'B' 0xEE 0x55`, `CAP1617v1` continuously monitors `PB3` (`nRF52 P0.08`): holding `PB3` LOW for `> 60 ms` immediately triggers `RSTCTRL.SWRR = 1` back into Pimax's factory bootloader.

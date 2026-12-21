@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="SwordUnlock">
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="#181a20"/>
+  <ellipse cx="58" cy="40" rx="30" ry="16" fill="none" stroke="#8f9ceb" stroke-width="6.5"/>
+  <path d="M46 53 L50 98 C51 106 65 106 66 98 L70 53" fill="#20232b" stroke="#dce0e8" stroke-width="6.5" stroke-linejoin="round"/>
+  <circle cx="58" cy="76" r="5" fill="#62c6bc"/>
+  <path d="M78 66 C85 71 85 81 78 86" fill="none" stroke="#62c6bc" stroke-width="5.5" stroke-linecap="round"/>
+  <path d="M89 58 C99 67 99 85 89 94" fill="none" stroke="#8f9ceb" stroke-width="5" stroke-linecap="round" opacity="0.8"/>
+</svg>

@@ -1,0 +1,80 @@
+---
+title: Building From Source
+description: Clean-room reproducible build instructions for CAP1617v1 (ATtiny1617), nrfscan (nRF52832), capscan (ATSAMG55J19), and the iCE40HX8K IceStorm probe
+---
+
+SwordUnlock follows a strict **clean-room repository policy**: zero Valve or Pimax proprietary binaries (`.fw`, `.exe`, `.dll`) are committed to GitHub. Every firmware builder compiles our open-source C/Verilog extensions locally and, where a Watchman v3 base image is needed (`capscan` / `nrfscan`), extracts it directly from your own local SteamVR installation.
+
+---
+
+## Prerequisites
+
+- **Windows 10/11** with **Python 3.10+** and **SteamVR** installed (default path `C:\Program Files (x86)\Steam\steamapps\common\SteamVR`, or set `STEAMVR_DIR`).
+- **WSL (Ubuntu/Debian)** with open-source cross-compilers for the targets you want to build:
+
+```bash
+# Inside WSL (Ubuntu/Debian):
+sudo apt update
+sudo apt install -y gcc-avr binutils-avr avr-libc        # For ATtiny1617 CAP1617v1
+sudo apt install -y gcc-arm-none-eabi binutils-arm-none-eabi  # For ATSAMG55 & nRF52832
+sudo apt install -y yosys nextpnr-ice40 fpga-icestorm    # Optional: iCE40HX8K FPGA probe
+```
+
+---
+
+## 1. Build `CAP1617v1` (`ATtiny1617` — 100% Standalone Open Source)
+
+`CAP1617v1` has **zero dependency on SteamVR or any third-party binary**. It compiles directly with `avr-gcc -mmcu=avrxmega3` and links via `firmware/attiny1617/attiny1617_app.ld` at byte address `0x0800`:
+
+```powershell
+python firmware/attiny1617/build_attiny_capsense.py
+```
+
+Expected output:
+- `firmware/attiny1617/attiny1617_capsense_64p.bin` (`2,432 B`, padded to `38 × 64 B` flash pages for atomic `STK500v1` programming).
+- Verifies `.text` entry point at `0x0800` (`word 0x0400`) and `avrxmega3` flash-mapped `.rodata` alignment (`0x8000 + LMA`).
+
+---
+
+## 2. Build `nrfscan` (`nRF52832` Radio + `ATtiny1617` Bridge)
+
+`firmware/nrf52832/build_nrfscan.py` locates `watchmanv3_module_20180216_v1518811657.fw` in your local SteamVR directory, compiles `nrfscan.c` with `arm-none-eabi-gcc` (`-mcpu=cortex-m4`), and builds the raw `.bin` ready for `lighthouse_watchman_update.exe --target=nrf52`:
+
+```powershell
+python firmware/nrf52832/build_nrfscan.py
+```
+
+:::note[Why Raw `.bin` for `--target=nrf52`?]
+`lighthouse_watchman_update.exe` appends a 56-byte `0xC0DEA1DE` footer internally when flashing `--target=nrf52`. Passing a pre-wrapped `.fw` doubles the footer and fails with `RF update: 1 FAIL`; passing the raw `.bin` produced by `build_nrfscan.py` succeeds cleanly (`RF update: 0 PASS`).
+:::
+
+---
+
+## 3. Build `capscan` (`ATSAMG55J19` `SPI3` Radio Bridge Hook)
+
+`firmware/samg55/build_capscan.py` locates `watchmanv3_app_20181109_v1541806442.fw` in your local SteamVR directory, compiles `capscan.c` (`-mcpu=cortex-m4 -mthumb`), and packs a valid `0xC0DEA1DE` + IEEE `CRC32` `.fw` image exposing the `audio rf <sub> <a1> <a2>` bridge on `MI_03`:
+
+```powershell
+python firmware/samg55/build_capscan.py
+```
+
+---
+
+## 4. Optional: Synthesize the `iCE40HX8K-CB132` 95-Ball FPGA Probe
+
+If you want to reproduce our complete 95-ball electrical X-ray of the Lattice `iCE40HX8K-CB132` FPGA:
+
+```powershell
+# 1. Generate Verilog (sword_fpga_probe.v) & PCF constraints (sword_fpga_probe.pcf)
+python firmware/fpga/gen_fpga_probe.py
+
+# 2. Synthesize, place-and-route, and verify timing (>= 48 MHz) in WSL:
+wsl bash -c "cd $(wsl wslpath -a firmware/fpga) && yosys -p 'synth_ice40 -top sword_fpga_probe -json probe.json' sword_fpga_probe.v && nextpnr-ice40 --hx8k --package cb132 --json probe.json --pcf sword_fpga_probe.pcf --asc probe.asc && icetime -d hx8k -P cb132 -mtr probe.rpt probe.asc && icepack probe.asc probe.bin"
+
+# 3. Pack into Watchman v3 .fw format & run the live 95-ball sweep:
+python firmware/fpga/pack_fpga_fw.py firmware/fpga/probe.bin firmware/fpga/sword_fpga_probe.fw
+python firmware/fpga/scan_all_88_fpga_balls_v2.py
+
+# 4. Always restore exact factory v2.19 (v531) bitstream afterward:
+python host/swordunlock/switch_official_fw.py --restore-fpga
+```

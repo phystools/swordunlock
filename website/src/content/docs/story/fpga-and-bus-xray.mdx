@@ -1,0 +1,67 @@
+---
+title: FPGA & Bus X-Ray (95/95 Balls)
+description: How we synthesized an open-source 74 MHz Project IceStorm bitstream to electrically map every single ball on the Lattice iCE40HX8K-CB132 FPGA over pure USB
+---
+
+One of the central questions during our investigation was whether the **Lattice `iCE40HX8K-CB132`** FPGA — a relatively expensive 8K-LUT FPGA populated on every `SWORD_MB_R_DVT2` board — hid an undocumented bridge to the `ATtiny1617`.
+
+Rather than guessing from PCB photos alone, we tested **both** Valve's factory `v531` bitstream and a custom open-source hardware X-ray bitstream synthesized from scratch.
+
+---
+
+## Phase 1 — Exhaustive Live Tap of Factory `v531` (`0x0213`)
+
+Through Watchman v3's `MI_00` Feature `0x0A` (write) and `0x0B` (read) interface (`2.93 ms/write` = `341 Hz`), we mapped all `128` register addresses (`0x00..0x7F`; `0x80..0xFF` mirrors):
+
+| Register Range | Live Value / Function | Notes |
+|---|---|---|
+| `0x00..0x01` | `48.0 MHz` 32-bit free-running clock | Empirically verified `47.68–49.49 MHz` |
+| `0x08..0x0B` | Sync capture timestamps | Latching `48 MHz` optical sync counters |
+| `0x10` | `0x0213` (`531`) | Factory bitstream version (`v2.19`) |
+| `0x11` / `0x12` | `0x0003` / `0x000d` | Protocol rev + demod/byteswap control |
+| `0x2A` | `0x392B` | `TS4231` optical photodiode BWD configuration |
+| `0x30..0x32`, `0x36..0x37`, `0x50..0x51` | HMD camera / `VSYNC` muxes | Decoded from Valve `fpga_driver.c`; clearing `0x37=0` halts FPGA until reset |
+| `0x33..0x35` | `FG0..FG9` GPIO `DIR` / `OUT` / `IN` | Only `10` GPIOs exist (`0x03FF`); **`FG3` = Cirque `1CA037` active-HIGH reset!** **`FG4` = `pin_app_power_enable`!** |
+| `0x42..0x47` | `00ff ffff` &times; 3 | 3 &times; 24-bit live optical photodiode masks |
+| `0x7F` | Live `~375 kHz` down-counter | `48 MHz / 128` heartbeat |
+
+Sweeping **9,800+ live protocol combinations** across the 7 free pull-up GPIOs (`FG1, FG2, FG5, FG6, FG7, FG8, FG9`) — 5,040 parallel-SDA I²C combos, 1,092 single-pair I²C combos, 3,360 active-LOW wake+I²C combos, 294 4-wire SPI sweeps, and UPDI probes — produced **`0` hits**.
+
+---
+
+## Phase 2 — Open-Source `74.06 MHz` Project IceStorm Probe
+
+Auditing all 34 Watchman v3 `.fw` files in SteamVR revealed that Watchman v3 HDK `.fw` images use an open 56-byte integrity footer:
+
+```text
+magic       = 0xC0DEA1DE
+target_type = 2 (application) | 3 (ice40) | 6 (radio)
+payload_len = uncompressed / compressed payload byte count
+crc32       = standard IEEE zlib.crc32 (0xEDB88320)
+```
+
+We unpacked Valve's stock `watchmanv3_fpga_20180123_v2_19.fw` via `iceunpack` and `icebox_explain`, verified the exact `SPI5` `negedge`-sample / `posedge`-shift slave framing (`P12` SCK, `P11` MOSI, `M11` MISO, `P13` CS), and synthesized an open-source probe bitstream (`firmware/fpga/gen_fpga_probe.py`) using `yosys`, `nextpnr-ice40`, and `icetime`:
+
+- **Timing closure:** **`74.06 MHz`** (comfortably clearing the `48.0 MHz` board master clock on ball `G14`).
+- **Packed size:** `24,412 B` via `firmware/fpga/pack_fpga_fw.py`.
+- **Live verification on silicon:** Flashed cleanly via unmodified `lighthouse_watchman_update.exe --target=ice40` (`EXIT_CODE = 0`), asserted `PA25 CDONE = HIGH`, returned magic `reg 0x55 = 0xCAFE`, and verified live `48.0 MHz` hardware `115,200 bps` `UPDI` transmission (`tx_busy = 1 -> 0` over 25 ms BREAK).
+
+---
+
+## Complete `95 / 95` User I/O Ball Ledger (`iCE40HX8K-CB132`)
+
+Running `firmware/fpga/scan_all_88_fpga_balls_v2.py` electrically classified **every single user I/O ball** on the live `CB132` package with zero unknowns:
+
+| Count | BGA Balls | Live Silicon Classification |
+|---:|---|---|
+| **1** | `G14` | `48.0 MHz` master oscillator clock (oscillating `25/40` direct reads; `hb_cnt` verified) |
+| **4** | `P12, P11, M11, P13` | `SPI5` bus directly to `ATSAMG55J19` (`PA14/13/12/11`) |
+| **2** | `N14, P8` | Optical tracking IRQs (`DREADY` &rarr; `PB9`, `OVF` &rarr; `PA26`) |
+| **1** | `P14` | Live toggling sync/strobe input from `ATSAMG55J19` |
+| **2** | `H1, L14` | **Only 2 non-FG external PCB pull-ups on the entire FPGA** — hardware-proven: `H1` pulls `PB12` (`pin_fpga_reset`), `L14` pulls `PA25` (`CDONE`)! |
+| **56** | `E11, F11, G11, H11` + 52 balls (`A1..P5`) | **4 `TS4231` optical photodiode power-enable banks** (driving HIGH woke `8 + 8 + 6 + 3 = 25` live optical receiver lines!) + `52` (`26 × 2`) optical data/env lines |
+| **19** | `A12, C12, J11, K11, M12, P7, H3, H12, J12, K12, L8, L9, L12, M7, M9, N1, P1, P9, P10` | **100% electrically floating / unconnected NC BGA balls** (`PULLUP=0` retained driven `0` and `1` charge indefinitely) |
+| **10** | `B14, C14, D12, D14, E12, E14, F12, F14, G12, K14` | `FG0..FG9` (`FG0` LED, `FG3` Cirque reset, `FG4` app power enable; 7 free pull-ups swept with 9,800+ I²C/SPI combos + `48 MHz` `115.2 kbps` hardware UPDI &rarr; `0` hits) |
+| **95** | **Total User I/O Balls** | **100% accounted for — zero copper path to `ATtiny1617`** |
+
+After completing the scan, we restored the exact factory `watchmanv3_fpga_20180123_v2_19.fw` (`v531`, `EXIT_CODE = 0`). Eliminating both `ATSAMG55J19` (`48/48`) and `iCE40HX8K-CB132` (`95/95`) with mathematical certainty led us straight to the **only remaining programmable chip on the board: the `Nordic nRF52832`**.

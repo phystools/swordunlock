@@ -1,0 +1,930 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Pimax Sword Live 1000 Hz Telemetry &amp; USB Lab</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --panel: #121826;
+    --panel2: #182135;
+    --border: #25324d;
+    --text: #e6eefc;
+    --muted: #8ea1c2;
+    --cyan: #38bdf8;
+    --green: #34d399;
+    --amber: #fbbf24;
+    --rose: #fb7185;
+    --violet: #a78bfa;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 14px;
+    line-height: 1.35;
+  }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px; padding: 12px 16px; margin-bottom: 14px;
+    background: linear-gradient(135deg, #131c2e, #18243a);
+    border: 1px solid var(--border); border-radius: 12px;
+  }
+  .title-block h1 { font-size: 18px; font-weight: 700; letter-spacing: 0.3px; }
+  .title-block .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .badge {
+    font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 999px;
+    background: var(--panel2); border: 1px solid var(--border);
+  }
+  .badge.ok { border-color: #166534; color: var(--green); background: rgba(52,211,153,0.1); }
+  .badge.cyan { border-color: #0369a1; color: var(--cyan); background: rgba(56,189,248,0.1); }
+  .badge.amber { border-color: #92400e; color: var(--amber); background: rgba(251,191,36,0.1); }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(12, 1fr);
+    gap: 14px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .card h2 {
+    font-size: 13px; text-transform: uppercase; letter-spacing: 0.8px;
+    color: var(--muted); display: flex; justify-content: space-between; align-items: center;
+  }
+  .span-4 { grid-column: span 4; }
+  .span-5 { grid-column: span 5; }
+  .span-6 { grid-column: span 6; }
+  .span-7 { grid-column: span 7; }
+  .span-8 { grid-column: span 8; }
+  .span-12 { grid-column: span 12; }
+  @media (max-width: 1100px) {
+    .span-4, .span-5, .span-6, .span-7, .span-8 { grid-column: span 12; }
+  }
+  canvas { width: 100%; background: #090d14; border-radius: 8px; border: 1px solid #1d2840; display: block; }
+  .stats-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .stat {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+  }
+  .stat .lbl { font-size: 10px; text-transform: uppercase; color: var(--muted); }
+  .stat .val { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .btn-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .pill {
+    padding: 10px 8px; border-radius: 8px; text-align: center;
+    background: var(--panel2); border: 1px solid var(--border);
+    transition: all 0.06s ease;
+  }
+  .pill .name { font-size: 13px; font-weight: 700; }
+  .pill .pin { font-size: 11px; color: var(--muted); font-family: monospace; margin-top: 2px; }
+  .pill.active {
+    background: rgba(52, 211, 153, 0.18);
+    border-color: var(--green);
+    box-shadow: 0 0 14px rgba(52, 211, 153, 0.35);
+    color: #fff;
+  }
+  .pill.active .pin { color: var(--green); }
+  button, .btn {
+    background: #1e293b; color: var(--text); border: 1px solid var(--border);
+    padding: 7px 12px; border-radius: 7px; font-size: 12px; font-weight: 600;
+    cursor: pointer; transition: background 0.12s, border-color 0.12s;
+  }
+  button:hover { background: #293852; border-color: var(--cyan); }
+  button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  button.primary:hover { background: #0369a1; }
+  button.toggle-on { background: rgba(52,211,153,0.18); border-color: var(--green); color: var(--green); }
+  .ctrl-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .swatch { width: 24px; height: 24px; border-radius: 6px; border: 1px solid #475569; cursor: pointer; }
+  .hex-grid {
+    display: grid; grid-template-columns: repeat(16, 1fr); gap: 4px;
+    font-family: 'Cascadia Code', Consolas, monospace; font-size: 11px;
+  }
+  .hex-cell {
+    background: #0c121e; border: 1px solid #1e2a42; border-radius: 4px;
+    padding: 4px 2px; text-align: center; color: #64748b;
+  }
+  .hex-cell.std { color: var(--cyan); border-color: #1e3a5f; }
+  .hex-cell.nz { color: var(--green); background: rgba(52,211,153,0.12); border-color: #166534; font-weight: 700; }
+  .hex-cell.hidden-hit {
+    color: #000; background: var(--amber); border-color: #fff; font-weight: 800;
+    animation: pulse 0.8s infinite alternate;
+  }
+  @keyframes pulse { from { opacity: 1; } to { opacity: 0.65; } }
+  .gpio-grid {
+    display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px;
+    font-family: monospace; font-size: 11px;
+  }
+  .gpio-chip {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 4px; text-align: center;
+  }
+  .gpio-chip.hi { border-color: #0284c7; color: var(--cyan); }
+  .gpio-chip.changed { border-color: var(--amber); background: rgba(251,191,36,0.14); color: var(--amber); }
+  .cap-grid {
+    display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px;
+    font-family: 'Cascadia Code', Consolas, monospace; font-size: 11px;
+  }
+  .cap-cell {
+    background: #0a101d; border: 1px solid #1b2840; border-radius: 5px;
+    padding: 7px 2px; text-align: center; font-variant-numeric: tabular-nums;
+    font-weight: 700; color: #94a3b8; transition: background 0.06s, color 0.06s;
+  }
+  .silicon-strip {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; font-size: 11px;
+  }
+  .silicon-chip {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+  }
+  .silicon-chip .hdr { font-weight: 700; color: var(--cyan); font-family: monospace; margin-bottom: 3px; }
+  .silicon-chip .desc { color: var(--muted); line-height: 1.3; }
+  .console-out {
+    background: #070a10; border: 1px solid #1d2840; border-radius: 8px;
+    padding: 8px 10px; font-family: monospace; font-size: 11px; color: #cbd5e1;
+    height: 115px; overflow-y: auto; white-space: pre-wrap;
+  }
+  input[type="text"] {
+    flex: 1; background: #0c121e; border: 1px solid var(--border); border-radius: 7px;
+    color: var(--text); padding: 7px 10px; font-family: monospace; font-size: 12px;
+  }
+  input[type="range"] { accent-color: var(--cyan); }
+  .z-bar-wrap { height: 10px; background: #090d14; border-radius: 5px; overflow: hidden; border: 1px solid #1e2a42; }
+  .z-bar { height: 100%; width: 0%; background: linear-gradient(90deg, var(--cyan), var(--green), var(--amber)); transition: width 0.05s; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="title-block">
+    <h1>Pimax Sword (Pimax Sword) — Live 1000 Hz Telemetry &amp; USB Lab</h1>
+    <div class="sub" id="statusLine">Connecting to 127.0.0.1:8765...</div>
+  </div>
+  <div class="badges">
+    <span class="badge cyan" id="bFw">FW: --</span>
+    <span class="badge ok" id="bImuHz">IMU: -- Hz</span>
+    <span class="badge cyan" id="bRange">±16 G / ±2000 dps</span>
+    <span class="badge" id="bBatt">Batt: --% (-- mV)</span>
+    <span class="badge" id="bPm">PM: --</span>
+    <button onclick="post('/api/wake')">Wake PM:0</button>
+    <button class="primary" onclick="post('/api/reset_yaw')">Zero 3D Yaw</button>
+  </div>
+</header>
+
+<div class="grid">
+  <!-- 3D Orientation -->
+  <div class="card span-4">
+    <h2><span>3D Orientation (1000 Hz AHRS)</span><span id="eulerTxt" style="font-family:monospace;color:var(--cyan)">0°, 0°, 0°</span></h2>
+    <canvas id="cv3d" width="420" height="290"></canvas>
+    <div class="stats-row">
+      <div class="stat"><div class="lbl">|Accel| Now</div><div class="val" id="vAccMag">1.00 G</div></div>
+      <div class="stat"><div class="lbl">Peak G (±16G)</div><div class="val" style="color:var(--amber)" id="vPeakG">1.00 G</div></div>
+      <div class="stat"><div class="lbl">IMU Drops</div><div class="val" style="color:var(--green)" id="vDrops">0</div></div>
+    </div>
+  </div>
+
+  <!-- 1000 Hz Oscilloscope -->
+  <div class="card span-5">
+    <h2>
+      <span>1000 Hz IMU Oscilloscope</span>
+      <span style="font-size:11px;font-family:monospace">
+        <span style="color:#fb7185">X</span>
+        <span style="color:#34d399">Y</span>
+        <span style="color:#38bdf8">Z</span>
+      </span>
+    </h2>
+    <canvas id="cvAcc" width="540" height="138"></canvas>
+    <canvas id="cvGyr" width="540" height="138"></canvas>
+    <div class="stats-row">
+      <div class="stat"><div class="lbl">Accel (G)</div><div class="val" style="font-size:13px;font-family:monospace" id="vAccVec">0, 0, 1</div></div>
+      <div class="stat"><div class="lbl">Gyro (dps)</div><div class="val" style="font-size:13px;font-family:monospace" id="vGyrVec">0, 0, 0</div></div>
+      <div class="stat"><div class="lbl">Peak Gyro</div><div class="val" style="color:var(--violet)" id="vPeakDps">0 dps</div></div>
+    </div>
+  </div>
+
+  <!-- Capacitive Trackpad -->
+  <div class="card span-3" style="grid-column: span 3;">
+    <h2>
+      <span>Trackpad (SPI1 PA28)</span>
+      <button id="btnTpStream" onclick="toggleTpStream()">Raw Z: OFF</button>
+    </h2>
+    <canvas id="cvPad" width="260" height="210"></canvas>
+    <div style="display:flex;justify-content:space-between;font-family:monospace;font-size:12px;">
+      <span id="vPadXY">X: 0  Y: 0</span>
+      <span id="vPadZ" style="color:var(--cyan)">Z: --</span>
+    </div>
+    <div class="z-bar-wrap"><div class="z-bar" id="zBar"></div></div>
+    <canvas id="cvZ" width="260" height="58"></canvas>
+  </div>
+
+  <!-- Mapped Buttons + Hardware Outputs -->
+  <div class="card span-6">
+    <h2><span>Mapped Mechanical Buttons (MI_02)</span><span id="vBtnMask" style="font-family:monospace;color:var(--cyan)">0x00000000</span></h2>
+    <div class="btn-grid">
+      <div class="pill" id="bTrig"><div class="name">Trigger</div><div class="pin">PB10 · bit 0</div></div>
+      <div class="pill" id="bGrip"><div class="name">Grip</div><div class="pin">PA19 · bit 2</div></div>
+      <div class="pill" id="bMenu"><div class="name">Menu</div><div class="pin">PA17 · bit 12</div></div>
+      <div class="pill" id="bSys"><div class="name">System</div><div class="pin">PA2 · bit 13</div></div>
+      <div class="pill" id="bClick"><div class="name">Pad Click</div><div class="pin">PB11 · bit 18</div></div>
+      <div class="pill" id="bTouch"><div class="name">Pad Touch</div><div class="pin">PA28 · bit 20</div></div>
+    </div>
+
+    <h2 style="margin-top:6px;"><span>RGB LED (PA0/PA1/PA23) &amp; Haptics (MI_02 0x8F)</span></h2>
+    <div class="ctrl-row">
+      <input type="color" id="ledPicker" value="#00ff00" onchange="setLed(this.value.slice(1))" style="width:38px;height:28px;border:none;background:none;cursor:pointer;" />
+      <div class="swatch" style="background:#00ff88" onclick="setLed('00ff88')" title="Mint"></div>
+      <div class="swatch" style="background:#00ffff" onclick="setLed('00ffff')" title="Cyan"></div>
+      <div class="swatch" style="background:#3b82f6" onclick="setLed('3b82f6')" title="Blue"></div>
+      <div class="swatch" style="background:#a855f7" onclick="setLed('a855f7')" title="Purple"></div>
+      <div class="swatch" style="background:#ff0044" onclick="setLed('ff0044')" title="Crimson"></div>
+      <div class="swatch" style="background:#ffffff" onclick="setLed('ffffff')" title="White"></div>
+      <span style="width:1px;height:22px;background:var(--border);margin:0 4px;"></span>
+      <button onclick="buzz(350,350,12)">Tick</button>
+      <button onclick="buzz(650,650,35)">Buzz</button>
+      <button onclick="buzz(1200,400,50)">Heavy</button>
+      <button onclick="post('/api/battery')">Refresh Batt</button>
+    </div>
+    <div class="ctrl-row" style="font-size:11px;color:var(--muted);">
+      On(µs): <input type="range" id="hOn" min="150" max="2000" value="600" oninput="hOnV.textContent=this.value" /><span id="hOnV">600</span>
+      Off(µs): <input type="range" id="hOff" min="150" max="2000" value="600" oninput="hOffV.textContent=this.value" /><span id="hOffV">600</span>
+      Cnt: <input type="range" id="hCnt" min="5" max="120" value="30" oninput="hCntV.textContent=this.value" /><span id="hCntV">30</span>
+      <button class="primary" onclick="buzz(+hOn.value,+hOff.value,+hCnt.value)">Fire Custom</button>
+    </div>
+  </div>
+
+  <!-- Live MI_02 64-byte Hex Diff Inspector -->
+  <div class="card span-6">
+    <h2>
+      <span>Live MI_02 64-Byte Heatmap &amp; Byte-Diff Log</span>
+      <span style="display:flex;gap:8px;align-items:center;">
+        <span id="vMi02Cnt" style="font-family:monospace;color:var(--muted)">0 pkts</span>
+        <button onclick="post('/api/mi02_reset_log')">Clear Log</button>
+      </span>
+    </h2>
+    <div class="hex-grid" id="hexGrid"></div>
+    <div id="hiddenBanner" style="font-size:11px;color:var(--muted);font-family:monospace;">
+      Bytes 24..63: all 0x00 so far (amber highlight triggers automatically on ANY non-zero byte!)
+    </div>
+    <div class="console-out" id="mi02DiffLog" style="height:82px;font-size:11px;">Waiting for MI_02 byte diffs...</div>
+  </div>
+
+  <!-- Cirque 1CA037 Rushmore Live 8x8 Capacitive Electrode Matrix -->
+  <div class="card span-6">
+    <h2>
+      <span>Cirque 1CA037 Rushmore — Live 8×8 Raw Capacitive Matrix</span>
+      <span style="display:flex;gap:8px;align-items:center;">
+        <span id="vMatStats" style="font-family:monospace;font-size:11px;color:var(--cyan)">0 frames</span>
+        <button id="btnTpMatrix" onclick="toggleTpMatrix()">2D Matrix: OFF</button>
+      </span>
+    </h2>
+    <div class="cap-grid" id="capGrid"></div>
+    <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);font-family:monospace;">
+      <span id="vMatSum">Grid Σ: 0 · Peak: 0</span>
+      <span id="vMatPeaks" style="color:var(--green)">Multi-Touch Peaks: 0</span>
+    </div>
+  </div>
+
+  <!-- Unassigned ATSAMG55J19 GPIO Live Monitor -->
+  <div class="card span-6">
+    <h2>
+      <span>Unassigned ATSAMG55J19 Pins (Verified Pin-Matched Monitor)</span>
+      <span style="display:flex;gap:6px;">
+        <button onclick="post('/api/gpio_reset_deltas')">Reset Δ</button>
+        <button id="btnGpioWatch" onclick="toggleGpioWatch()">Watch GPIOs: OFF</button>
+      </span>
+    </h2>
+    <div class="gpio-grid" id="gpioGrid"></div>
+    <div id="gpioEventLog" style="font-size:11px;color:var(--amber);font-family:monospace;min-height:15px;"></div>
+    <div style="font-size:11px;color:var(--muted);">
+      PA9/PA10 = TWI0/USART0 (facing CAPSENSOR) · PA18/PA25 = ext pull-up · PA16/PB0 = ext pull-down · PB1 = trigger ADC
+    </div>
+  </div>
+
+  <!-- Live Lattice iCE40HX8K FPGA Direct Tap (MI_00 Feature 0x0A/0x0B) -->
+  <div class="card span-6">
+    <h2>
+      <span>Lattice iCE40HX8K FPGA Live Tap (MI_00 0x0A / 0x0B)</span>
+      <span style="display:flex;gap:6px;align-items:center;">
+        <span id="vFpgaMeta" style="font-family:monospace;font-size:11px;color:var(--cyan)">v531 · 0 polls</span>
+        <button onclick="post('/api/fpga_restore')">Restore FG</button>
+        <button id="btnFpgaPoll" onclick="toggleFpgaPoll()">Live Tap: OFF</button>
+      </span>
+    </h2>
+    <div style="font-size:11px;color:var(--muted);font-family:monospace;margin-bottom:4px;">
+      FPGA GPIOs FG0..FG9 (click FG1..FG9 to cycle IN → OUT_LO → OUT_HI):
+    </div>
+    <div id="fgGrid" style="display:grid;grid-template-columns:repeat(10,1fr);gap:4px;margin-bottom:8px;"></div>
+    <div style="font-size:11px;color:var(--muted);font-family:monospace;margin-bottom:4px;">
+      Live 24-ch Optical Photodiode Masks (0x42..0x47) &amp; Clocks:
+    </div>
+    <div id="pdGrid" style="display:grid;grid-template-columns:repeat(12,1fr);gap:3px;margin-bottom:6px;"></div>
+    <div style="display:flex;justify-content:space-between;font-size:11px;font-family:monospace;color:var(--muted);">
+      <span id="vFpgaRegs">DIR: ---- · IN: ---- · OUT: ----</span>
+      <span id="vFpgaClk" style="color:var(--amber)">48MHz: -- · 0x7F: ----</span>
+    </div>
+  </div>
+
+  <!-- Safe MI_03 Debug Shell -->
+  <div class="card span-6">
+    <h2><span>Safe MI_03 Debug Shell</span></h2>
+    <div class="ctrl-row">
+      <button onclick="runCmd('info')">info</button>
+      <button onclick="runCmd('imu')">imu</button>
+      <button onclick="runCmd('metrics')">metrics</button>
+      <button onclick="runCmd('battery')">battery</button>
+      <button onclick="runCmd('flash_info')">flash_info</button>
+      <button onclick="runCmd('config')">config</button>
+      <button onclick="runCmd('power get')">power get</button>
+    </div>
+    <div class="ctrl-row">
+      <input type="text" id="cmdIn" placeholder="Type single MI_03 command (e.g. get_gpio_level PA9, haptics 0)..." onkeydown="if(event.key==='Enter')runCmd(this.value)" />
+      <button class="primary" onclick="runCmd(cmdIn.value)">Run</button>
+    </div>
+    <div class="console-out" id="consoleOut">Ready. Connected to Pimax Sword.</div>
+  </div>
+
+  <!-- LIVE ATtiny1617 16-Channel Capacitive Finger Tracking -->
+  <div class="card span-12">
+    <h2>
+      <span>ATtiny1617 16-Channel Capacitive Finger Tracking (nRF52832 P0.23/P0.24 UART Bridge)</span>
+      <span style="display:flex;gap:8px;align-items:center;">
+        <span id="vAttinyStat" style="font-family:monospace;font-size:11px;color:var(--cyan)">Idle</span>
+        <button id="btnAttinyCap" onclick="toggleAttinyCap()">ATtiny Capsense: OFF</button>
+        <button onclick="post('/api/attiny_zero',{})">Zero Baseline</button>
+      </span>
+    </h2>
+    <div id="attinyGrid" style="display:grid;grid-template-columns:repeat(8,1fr);gap:6px;margin-top:6px;"></div>
+    <div style="font-size:11px;color:var(--muted);margin-top:6px;">
+      15 hardware ADC0/ADC1 differential CVD channels (PA3..PA7, PB5/4/1/0, PC0..PC5) + PB2 RC · 38,400 bps via nRF52832 P0.23/P0.24 · P0.08=PB3 BOOT_EN
+    </div>
+  </div>
+
+  <!-- Cross-Firmware Translation Bridge & Telemetry Output -->
+  <div class="card span-12">
+    <h2>
+      <span>Cross-Firmware Translation Bridge (Official Watchman v3 ↔ Host API / UDP / OSC)</span>
+      <span style="display:flex;gap:8px;align-items:center;">
+        <span id="vBridgeStats" style="font-family:monospace;font-size:11px;color:var(--cyan)">0 tx pkts</span>
+        <button id="btnUdpBridge" onclick="toggleUdpBridge()">UDP JSON :9001: OFF</button>
+        <button id="btnOscBridge" onclick="toggleOscBridge()">OSC :9000: OFF</button>
+      </span>
+    </h2>
+    <div id="bridgeMeta" style="font-family:monospace;font-size:11px;color:var(--green);margin-bottom:4px;">Detecting firmware profile...</div>
+    <div id="bridgeRules" style="font-family:monospace;font-size:11px;color:var(--muted);line-height:1.45;">Waiting for bridge...</div>
+  </div>
+
+  <!-- Verified Undocumented Silicon & Datasheet Map -->
+  <div class="card span-12">
+    <h2><span>Hardware-Verified Silicon &amp; Undocumented Register Map (Pimax Sword)</span><span style="font-family:monospace;color:var(--green)">100% USB-Verified</span></h2>
+    <div class="silicon-strip">
+      <div class="silicon-chip">
+        <div class="hdr">MPU-6500 · SPI3 CS=PB14</div>
+        <div class="desc">WHO_AM_I=<b>0x70</b> · 1000 Hz ±16 G ±2000 dps · Die 32.9°C · Undoc OTP 0x03..0C &amp; 0x10..12 · <b>Hidden DMP SRAM (0x6D..6F) ALIVE!</b></div>
+      </div>
+      <div class="silicon-chip">
+        <div class="hdr">Cirque 1CA037 Rushmore · SPI1 PA28</div>
+        <div class="desc">Gen4 32-ch raw mutual-cap AFE · Watchman [reg&lt;&lt;1, 0xFB] · 0x50 sleep/wake, 0x51 8B ADC FIFO · <b>Live 8×8 Matrix via trackpad raw!</b></div>
+      </div>
+      <div class="silicon-chip">
+        <div class="hdr">TI bq24297 PMIC · TWI2 0x6B</div>
+        <div class="desc">REG00=0x32 (500mA USB) · REG02=0x18 (896mA chg) · REG03=0x10 (128mA term) · REG06=0x73 (<b>5.00V/1.5A OTG boost</b>) · REG07=0x4B (ShipMode)</div>
+      </div>
+      <div class="silicon-chip">
+        <div class="hdr">TI bq27520-G4 · TWI2 0x55</div>
+        <div class="desc">Impedance Track Fuel Gauge · Pack Temp 23.5°C (0x0B96) · NomAvail <b>869 mAh</b> (0x0365) · SAMG55 RO 0x412000–0x442C78 (199.8 KB)</div>
+      </div>
+      <div class="silicon-chip">
+        <div class="hdr">Lattice iCE40HX8K FPGA · MI_00 0x0A/0x0B</div>
+        <div class="desc">Bitstream <b>v531 (0x0213)</b> · <b>56 active regs</b> (`0x00..51, 0x7F`) · <b>FG3 = Cirque 1CA037 active-HIGH RST</b> · FG1..FG9 live `Δ` watcher · 24-ch IR photodiodes (`0x42..47`)</div>
+      </div>
+      <div class="silicon-chip">
+        <div class="hdr">Atmel ATtiny1617 (1E 94 20) · nRF52 P0.23/24/08</div>
+        <div class="desc"><b>100% USB-Bridged!</b> Factory 1,620B STK500v1 boot (`0x0000..0x0653`, `BOOTEND=8`, `PB3=P0.08`) · App flash blank `0xFF` · Open-source 16-ch CVD FW `CAP1617v1` ready @ `0x0800`</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const ATTINY_CH = ["PA3(Y0)","PA4(X0)","PA5(X1)","PA6(X2)","PA7(X3)","PB5(X12)","PB4(X13)","PB1(X4)","PB0(X5)","PC0(X6)","PC1(X7)","PC2(X8)","PC3(X9)","PC4(X10)","PC5(X11)","PB2(RC)"];
+const attinyGrid = document.getElementById('attinyGrid');
+const attinyCells = [];
+for (let i = 0; i < 16; i++) {
+  const d = document.createElement('div');
+  d.className = 'gpio-chip';
+  d.innerHTML = `<div style="font-weight:700;font-size:10px;">${ATTINY_CH[i]}</div><div style="font-size:12px;font-family:monospace;">--</div>`;
+  attinyGrid.appendChild(d);
+  attinyCells.push(d);
+}
+let attinyCapOn = false;
+async function toggleAttinyCap() {
+  const r = await post('/api/attiny_cap', { enabled: !attinyCapOn });
+  attinyCapOn = !!r.enabled;
+  const b = document.getElementById('btnAttinyCap');
+  b.textContent = 'ATtiny Capsense: ' + (attinyCapOn ? 'ON' : 'OFF');
+  b.className = attinyCapOn ? 'active' : '';
+}
+
+const WATCH_PINS = ["PA9","PA10","PA18","PA25","PA26","PA7","PA8","PA16","PA24","PA29","PA30","PB0","PB1","PB8","PB9","PB15"];
+const hexGrid = document.getElementById('hexGrid');
+const hexCells = [];
+for (let i = 0; i < 64; i++) {
+  const d = document.createElement('div');
+  d.className = 'hex-cell' + (i < 24 ? ' std' : '');
+  d.title = `Byte ${i} (0x${i.toString(16)})`;
+  d.textContent = '00';
+  hexGrid.appendChild(d);
+  hexCells.push(d);
+}
+const gpioGrid = document.getElementById('gpioGrid');
+const gpioCells = {};
+for (const p of WATCH_PINS) {
+  const d = document.createElement('div');
+  d.className = 'gpio-chip';
+  d.innerHTML = `<div style="font-weight:700">${p}</div><div>--</div>`;
+  gpioGrid.appendChild(d);
+  gpioCells[p] = d;
+}
+
+const capGrid = document.getElementById('capGrid');
+const capCells = [];
+for (let i = 0; i < 64; i++) {
+  const d = document.createElement('div');
+  d.className = 'cap-cell';
+  d.title = `Row ${Math.floor(i / 8)}, Col ${i % 8}`;
+  d.textContent = '0';
+  capGrid.appendChild(d);
+  capCells.push(d);
+}
+
+const fgGrid = document.getElementById('fgGrid');
+const fgCells = [];
+for (let i = 0; i < 10; i++) {
+  const d = document.createElement('div');
+  d.className = 'gpio-chip';
+  d.style.cursor = i === 0 ? 'default' : 'pointer';
+  d.title = i === 0 ? 'FG0 (LED - protected)' : `Click to cycle FG${i} (IN -> OUT_LO -> OUT_HI)`;
+  if (i > 0) d.onclick = () => post('/api/fpga_toggle', { bit: i });
+  d.innerHTML = `<div style="font-weight:700;font-size:10px;">FG${i}</div><div style="font-size:10px;">--</div>`;
+  fgGrid.appendChild(d);
+  fgCells.push(d);
+}
+
+const pdGrid = document.getElementById('pdGrid');
+const pdCells = [];
+for (let i = 0; i < 24; i++) {
+  const d = document.createElement('div');
+  d.style.cssText = 'text-align:center;font-family:monospace;font-size:10px;padding:3px 0;border-radius:4px;background:#0a101d;border:1px solid #1b2840;color:#64748b;';
+  d.textContent = `S${i}`;
+  pdGrid.appendChild(d);
+  pdCells.push(d);
+}
+
+let tpStreamOn = false;
+let tpMatrixOn = false;
+let gpioWatchOn = false;
+let fpgaPollOn = false;
+let udpBridgeOn = false;
+let oscBridgeOn = false;
+const padTrail = [];
+
+async function post(url, body = {}) {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return r.json();
+}
+function setLed(hex) { post('/api/led', { hex }); }
+function buzz(on_us, off_us, count) { post('/api/haptics', { on_us, off_us, count }); }
+async function toggleTpStream() {
+  const res = await post('/api/trackpad_stream', { enabled: !tpStreamOn });
+  tpStreamOn = !!res.enabled;
+  updateToggleBtns();
+}
+async function toggleTpMatrix() {
+  const res = await post('/api/trackpad_matrix', { enabled: !tpMatrixOn });
+  tpMatrixOn = !!res.enabled;
+  updateToggleBtns();
+}
+async function toggleGpioWatch() {
+  const res = await post('/api/gpio_watch', { enabled: !gpioWatchOn });
+  gpioWatchOn = !!res.enabled;
+  updateToggleBtns();
+}
+async function toggleFpgaPoll() {
+  const res = await post('/api/fpga_poll', { enabled: !fpgaPollOn });
+  fpgaPollOn = !!res.enabled;
+  updateToggleBtns();
+}
+async function toggleUdpBridge() {
+  const res = await post('/api/bridge_udp', { enabled: !udpBridgeOn });
+  udpBridgeOn = !!res.enabled;
+  updateToggleBtns();
+}
+async function toggleOscBridge() {
+  const res = await post('/api/bridge_osc', { enabled: !oscBridgeOn });
+  oscBridgeOn = !!res.enabled;
+  updateToggleBtns();
+}
+function updateToggleBtns() {
+  const b1 = document.getElementById('btnTpStream');
+  b1.textContent = `Raw Z: ${tpStreamOn ? 'ON (166Hz)' : 'OFF'}`;
+  b1.className = tpStreamOn ? 'toggle-on' : '';
+  const bM = document.getElementById('btnTpMatrix');
+  bM.textContent = `2D Matrix: ${tpMatrixOn ? 'ON (~9 Hz)' : 'OFF'}`;
+  bM.className = tpMatrixOn ? 'toggle-on' : '';
+  const b2 = document.getElementById('btnGpioWatch');
+  b2.textContent = `Watch GPIOs: ${gpioWatchOn ? 'ON' : 'OFF'}`;
+  b2.className = gpioWatchOn ? 'toggle-on' : '';
+  const bF = document.getElementById('btnFpgaPoll');
+  bF.textContent = `Live Tap: ${fpgaPollOn ? 'ON (~5 Hz)' : 'OFF'}`;
+  bF.className = fpgaPollOn ? 'toggle-on' : '';
+  const bU = document.getElementById('btnUdpBridge');
+  if (bU) { bU.textContent = `UDP JSON :9001: ${udpBridgeOn ? 'ON (60Hz)' : 'OFF'}`; bU.className = udpBridgeOn ? 'toggle-on' : ''; }
+  const bO = document.getElementById('btnOscBridge');
+  if (bO) { bO.textContent = `OSC :9000: ${oscBridgeOn ? 'ON (60Hz)' : 'OFF'}`; bO.className = oscBridgeOn ? 'toggle-on' : ''; }
+}
+async function runCmd(cmd) {
+  if (!cmd.trim()) return;
+  const out = document.getElementById('consoleOut');
+  out.textContent = `> ${cmd}\n...`;
+  const res = await post('/api/cmd', { cmd });
+  out.textContent = `> ${cmd}\n${res.out || ''}`;
+  out.scrollTop = out.scrollHeight;
+}
+
+// --- 3D Sword Wireframe Renderer ---
+function rotQuat(v, q) {
+  const [w, x, y, z] = q;
+  const [vx, vy, vz] = v;
+  const tx = 2 * (y * vz - z * vy);
+  const ty = 2 * (z * vx - x * vz);
+  const tz = 2 * (x * vy - y * vx);
+  return [
+    vx + w * tx + (y * tz - z * ty),
+    vy + w * ty + (z * tx - x * tz),
+    vz + w * tz + (x * ty - y * tx),
+  ];
+}
+// Build Sword geometry: handle cylinder + angled tracking halo ring + trackpad disc
+const swordEdges = [];
+const ringPts = 20;
+for (let i = 0; i < ringPts; i++) {
+  const a1 = (i / ringPts) * Math.PI * 2;
+  const a2 = ((i + 1) / ringPts) * Math.PI * 2;
+  // Tracking ring tilted forward around faceplate
+  const p1 = [Math.cos(a1) * 1.15, 0.55 + Math.sin(a1) * 0.85, -0.35 + Math.sin(a1) * 0.45];
+  const p2 = [Math.cos(a2) * 1.15, 0.55 + Math.sin(a2) * 0.85, -0.35 + Math.sin(a2) * 0.45];
+  swordEdges.push([p1, p2, '#38bdf8']);
+}
+// Handle prism
+const hRings = [[-1.35, 0.24], [-0.4, 0.30], [0.35, 0.38]];
+for (let r = 0; r < hRings.length; r++) {
+  const [y, rad] = hRings[r];
+  for (let i = 0; i < 8; i++) {
+    const a1 = (i / 8) * Math.PI * 2;
+    const a2 = ((i + 1) / 8) * Math.PI * 2;
+    const p1 = [Math.cos(a1) * rad, y, Math.sin(a1) * rad];
+    const p2 = [Math.cos(a2) * rad, y, Math.sin(a2) * rad];
+    swordEdges.push([p1, p2, '#64748b']);
+    if (r + 1 < hRings.length) {
+      const [yn, rn] = hRings[r + 1];
+      swordEdges.push([p1, [Math.cos(a1) * rn, yn, Math.sin(a1) * rn], '#475569']);
+    }
+  }
+}
+// Trackpad oval on top faceplate
+for (let i = 0; i < 14; i++) {
+  const a1 = (i / 14) * Math.PI * 2;
+  const a2 = ((i + 1) / 14) * Math.PI * 2;
+  swordEdges.push([
+    [Math.cos(a1) * 0.26, 0.40, 0.22 + Math.sin(a1) * 0.30],
+    [Math.cos(a2) * 0.26, 0.40, 0.22 + Math.sin(a2) * 0.30],
+    '#34d399',
+  ]);
+}
+// Axes
+const axisDefs = [
+  [[0,0,0],[1.0,0,0],'#fb7185','X'],
+  [[0,0,0],[0,1.0,0],'#34d399','Y'],
+  [[0,0,0],[0,0,1.0],'#38bdf8','Z'],
+];
+
+function draw3D(quat, ledHex, padTouch) {
+  const cv = document.getElementById('cv3d');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  const cx = W / 2, cy = H / 2 + 18, scale = 255, camZ = 4.2;
+  const proj = (p) => {
+    const r = rotQuat(p, quat);
+    const f = scale / (camZ - r[2]);
+    return [cx + r[0] * f, cy - r[1] * f, r[2]];
+  };
+
+  // Floor horizon circle
+  ctx.strokeStyle = 'rgba(148,163,184,0.12)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + 75, 130, 32, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Draw Sword edges
+  ctx.lineWidth = 1.8;
+  for (const [a, b, col] of swordEdges) {
+    const pa = proj(a), pb = proj(b);
+    ctx.strokeStyle = (col === '#34d399' && padTouch) ? '#fbbf24' : col;
+    ctx.beginPath(); ctx.moveTo(pa[0], pa[1]); ctx.lineTo(pb[0], pb[1]); ctx.stroke();
+  }
+  // Glowing LED dot on top of handle
+  const ledP = proj([0, 0.44, -0.05]);
+  ctx.fillStyle = '#' + (ledHex || '00ff00');
+  ctx.shadowColor = '#' + (ledHex || '00ff00');
+  ctx.shadowBlur = 14;
+  ctx.beginPath(); ctx.arc(ledP[0], ledP[1], 5.5, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 0;
+
+  // Draw Axes
+  ctx.lineWidth = 2;
+  ctx.font = 'bold 11px monospace';
+  for (const [a, b, col, lbl] of axisDefs) {
+    const pa = proj(a), pb = proj(b);
+    ctx.strokeStyle = col;
+    ctx.beginPath(); ctx.moveTo(pa[0], pa[1]); ctx.lineTo(pb[0], pb[1]); ctx.stroke();
+    ctx.fillStyle = col;
+    ctx.fillText(lbl, pb[0] + 4, pb[1] + 4);
+  }
+}
+
+function drawScope(cvId, wave, offset, scaleMax, title) {
+  const cv = document.getElementById(cvId);
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  // Midline
+  ctx.strokeStyle = '#1e293b'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke();
+  ctx.fillStyle = '#64748b'; ctx.font = '10px monospace';
+  ctx.fillText(`${title} (±${scaleMax})`, 6, 12);
+
+  if (!wave || wave.length < 2) return;
+  const cols = ['#fb7185', '#34d399', '#38bdf8'];
+  for (let c = 0; c < 3; c++) {
+    ctx.strokeStyle = cols[c]; ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    for (let i = 0; i < wave.length; i++) {
+      const x = (i / (wave.length - 1)) * W;
+      const v = Math.max(-scaleMax, Math.min(scaleMax, wave[i][offset + c]));
+      const y = H / 2 - (v / scaleMax) * (H * 0.44);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+}
+
+function drawPad(px, py, touched, clicked) {
+  const cv = document.getElementById('cvPad');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  const cx = W / 2, cy = H / 2, r = Math.min(W, H) * 0.43;
+  ctx.clearRect(0, 0, W, H);
+
+  // Outer pad oval
+  ctx.strokeStyle = clicked ? '#fbbf24' : (touched ? '#34d399' : '#334155');
+  ctx.lineWidth = clicked ? 3.5 : 2;
+  ctx.fillStyle = clicked ? 'rgba(251,191,36,0.10)' : 'rgba(15,23,42,0.9)';
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+  // Crosshair
+  ctx.strokeStyle = '#1e293b'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(cx - r, cy); ctx.lineTo(cx + r, cy);
+  ctx.moveTo(cx, cy - r); ctx.lineTo(cx, cy + r); ctx.stroke();
+
+  const sx = cx + (px / 32768) * r;
+  const sy = cy - (py / 32768) * r;
+  if (touched) {
+    padTrail.push([sx, sy]);
+    if (padTrail.length > 35) padTrail.shift();
+  } else if (padTrail.length) {
+    padTrail.shift();
+  }
+  for (let i = 0; i < padTrail.length; i++) {
+    ctx.fillStyle = `rgba(56,189,248,${(i + 1) / padTrail.length * 0.6})`;
+    ctx.beginPath(); ctx.arc(padTrail[i][0], padTrail[i][1], 3, 0, Math.PI * 2); ctx.fill();
+  }
+  if (touched) {
+    ctx.fillStyle = clicked ? '#fbbf24' : '#34d399';
+    ctx.beginPath(); ctx.arc(sx, sy, 8, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawZHist(hist) {
+  const cv = document.getElementById('cvZ');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  if (!hist || hist.length < 2) return;
+  ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  for (let i = 0; i < hist.length; i++) {
+    const x = (i / (hist.length - 1)) * W;
+    const norm = Math.max(0, Math.min(1, (hist[i] + 40) / 260));
+    const y = H - norm * (H - 6) - 3;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+}
+
+const es = new EventSource('/events');
+es.onmessage = (ev) => {
+  const s = JSON.parse(ev.data);
+  document.getElementById('statusLine').textContent = s.last_log || 'Live';
+  if (s.bridge) {
+    const br = s.bridge;
+    document.getElementById('bFw').textContent = `FW ${br.app_date.slice(0,10)} · ${br.hwid}`;
+    document.getElementById('bridgeMeta').textContent =
+      `Live: ${br.board_name} (${br.hwid}) · App ${br.app_ver_hex} (${br.app_date}) · FPGA v${br.fpga_ver} · Radio ${br.radio_ver} · Li-Po Guard: ${br.charge_limit_mv} mV (${br.lipo_guard_ok ? 'SAFE' : 'WARN'})`;
+    document.getElementById('bridgeMeta').style.color = br.lipo_guard_ok ? '#34d399' : '#fb7185';
+    document.getElementById('bridgeRules').textContent =
+      'Active Translations: ' + (br.active_translations || []).join('  ·  ');
+  }
+  document.getElementById('vBridgeStats').textContent = `${s.bridge_pkts || 0} tx pkts`;
+  document.getElementById('bImuHz').textContent = `IMU: ${s.imu_hz.toFixed(0)} Hz`;
+  const tempTxt = s.battery.ext_temp_c != null ? `${s.battery.ext_temp_c}°C ext / ${s.battery.temp_c}°C int` : `${s.battery.temp_c}°C`;
+  const chgTxt = s.battery.charger_state && s.battery.charger_state !== 'unknown' ? ` · ${s.battery.charger_state}` : '';
+  document.getElementById('bBatt').textContent = `Batt: ${s.battery.charge_state}% (${s.battery.voltage_mv} mV, ${tempTxt}${chgTxt})`;
+  document.getElementById('bPm').textContent = `PM: ${s.battery.pm_level}`;
+
+  document.getElementById('eulerTxt').textContent = `${s.euler[0]}°, ${s.euler[1]}°, ${s.euler[2]}°`;
+  document.getElementById('vAccMag').textContent = `${s.acc_mag.toFixed(2)} G`;
+  document.getElementById('vPeakG').textContent = `${s.peak_g.toFixed(2)} G`;
+  document.getElementById('vDrops').textContent = s.imu_drops;
+  document.getElementById('vAccVec').textContent = s.acc_g.map(v => v.toFixed(2)).join(', ');
+  document.getElementById('vGyrVec').textContent = s.gyr_dps.map(v => v.toFixed(0)).join(', ');
+  document.getElementById('vPeakDps').textContent = `${s.peak_dps.toFixed(0)} dps`;
+
+  const m = s.btn_mask;
+  const touched = !!(m & (1 << 20));
+  const clicked = !!(m & (1 << 18));
+  document.getElementById('vBtnMask').textContent = '0x' + m.toString(16).padStart(8, '0');
+  document.getElementById('bTrig').className = 'pill' + ((m & (1 << 0)) ? ' active' : '');
+  document.getElementById('bGrip').className = 'pill' + ((m & (1 << 2)) ? ' active' : '');
+  document.getElementById('bMenu').className = 'pill' + ((m & (1 << 12)) ? ' active' : '');
+  document.getElementById('bSys').className = 'pill' + ((m & (1 << 13)) ? ' active' : '');
+  document.getElementById('bClick').className = 'pill' + (clicked ? ' active' : '');
+  document.getElementById('bTouch').className = 'pill' + (touched ? ' active' : '');
+
+  draw3D(s.quat, s.led_hex, touched);
+  drawScope('cvAcc', s.wave, 0, 4, 'Accel G');
+  drawScope('cvGyr', s.wave, 3, 500, 'Gyro dps');
+  drawPad(s.pad_x, s.pad_y, touched, clicked);
+  document.getElementById('vPadXY').textContent = `X: ${s.pad_x}  Y: ${s.pad_y}`;
+  document.getElementById('vPadZ').textContent = s.tp_stream ? `Z: ${s.tp_z} (${s.tp_touch_raw})` : 'Z: off';
+  const zPct = s.tp_stream ? Math.max(0, Math.min(100, ((s.tp_z + 40) / 260) * 100)) : 0;
+  document.getElementById('zBar').style.width = `${zPct}%`;
+  drawZHist(s.tp_z_hist);
+
+  // Sync toggle buttons
+  if (s.tp_stream !== tpStreamOn || s.tp_matrix_on !== tpMatrixOn || s.gpio_watch !== gpioWatchOn || (!!s.fpga_poll) !== fpgaPollOn || (!!s.udp_bridge) !== udpBridgeOn || (!!s.osc_bridge) !== oscBridgeOn) {
+    tpStreamOn = s.tp_stream;
+    tpMatrixOn = !!s.tp_matrix_on;
+    gpioWatchOn = s.gpio_watch;
+    fpgaPollOn = !!s.fpga_poll;
+    udpBridgeOn = !!s.udp_bridge;
+    oscBridgeOn = !!s.osc_bridge;
+    updateToggleBtns();
+  }
+
+  // Update Lattice iCE40HX8K FPGA panel
+  if (s.fpga) {
+    const f = s.fpga;
+    document.getElementById('vFpgaMeta').textContent = `v${f.ver || 531} (0x${(f.ver||0).toString(16)}) · ${f.polls || 0} polls`;
+    document.getElementById('vFpgaRegs').textContent = `DIR:0x${(f.dir||0).toString(16).padStart(4,'0')} · IN:0x${(f.in||0).toString(16).padStart(4,'0')} · OUT:0x${(f.out||0).toString(16).padStart(4,'0')}`;
+    document.getElementById('vFpgaClk').textContent = `48MHz:${((f.clk48||0)/48e6).toFixed(2)}s · 0x7F:0x${(f.r7f||0).toString(16).padStart(4,'0')}`;
+    for (let i = 0; i < 10; i++) {
+      const m = 1 << i;
+      const isOut = !!((f.dir || 0) & m);
+      const valIn = !!((f.in || 0) & m) ? 1 : 0;
+      const valOut = !!((f.out || 0) & m) ? 1 : 0;
+      const ch = (f.fg_changes && f.fg_changes[i]) ? f.fg_changes[i] : 0;
+      const el = fgCells[i];
+      const lbl = i === 0 ? 'FG0 LED' : (i === 3 ? 'FG3 RST' : `FG${i}`);
+      el.innerHTML = `<div style="font-weight:700;font-size:10px;">${lbl}</div><div style="font-size:10px;">${isOut ? (valOut ? 'O:1' : 'O:0') : ('I:' + valIn)}${ch ? ` Δ${ch}` : ''}</div>`;
+      el.className = 'gpio-chip' + (ch ? ' changed' : (isOut ? ' changed' : (valIn ? ' hi' : '')));
+    }
+    const pdMask = (((f.pd && f.pd[0]) || 0) << 16) | ((f.pd && f.pd[1]) || 0);
+    for (let i = 0; i < 24; i++) {
+      const hi = !!((pdMask >> i) & 1);
+      const pc = pdCells[i];
+      pc.style.background = hi ? 'rgba(52,211,153,0.22)' : 'rgba(251,113,133,0.35)';
+      pc.style.borderColor = hi ? '#34d399' : '#fb7185';
+      pc.style.color = hi ? '#ecfdf5' : '#ffffff';
+    }
+  }
+
+  // Update Cirque 1CA037 8x8 raw capacitive matrix heatmap
+  if (s.tp_matrix && s.tp_matrix.length === 64) {
+    document.getElementById('vMatStats').textContent = `${s.tp_matrix_frames || 0} frames`;
+    document.getElementById('vMatSum').textContent = `Grid Σ: ${s.tp_matrix_sum || 0} · Peak: ${s.tp_matrix_max || 0}`;
+    document.getElementById('vMatPeaks').textContent = `Multi-Touch Peaks: ${s.tp_matrix_peaks || 0}`;
+    for (let i = 0; i < 64; i++) {
+      const v = s.tp_matrix[i];
+      const c = capCells[i];
+      c.textContent = v;
+      if (v >= 350) {
+        c.style.background = 'rgba(251, 113, 133, 0.55)';
+        c.style.borderColor = '#fb7185';
+        c.style.color = '#ffffff';
+      } else if (v >= 150) {
+        c.style.background = 'rgba(251, 191, 36, 0.40)';
+        c.style.borderColor = '#fbbf24';
+        c.style.color = '#ffffff';
+      } else if (v >= 45) {
+        c.style.background = 'rgba(52, 211, 153, 0.28)';
+        c.style.borderColor = '#34d399';
+        c.style.color = '#ecfdf5';
+      } else if (v >= 18) {
+        c.style.background = 'rgba(56, 189, 248, 0.22)';
+        c.style.borderColor = '#38bdf8';
+        c.style.color = '#e0f2fe';
+      } else if (v <= -20) {
+        c.style.background = 'rgba(99, 102, 241, 0.20)';
+        c.style.borderColor = '#4f46e5';
+        c.style.color = '#c7d2fe';
+      } else {
+        c.style.background = '#0a101d';
+        c.style.borderColor = '#1b2840';
+        c.style.color = '#64748b';
+      }
+    }
+  }
+
+  // Update 64-byte MI_02 hex heatmap
+  document.getElementById('vMi02Cnt').textContent = `${s.mi02_count} pkts`;
+  for (let i = 0; i < 64; i++) {
+    const val = s.mi02_hex[i] || 0;
+    const ever = s.mi02_ever_nz[i] || 0;
+    const cell = hexCells[i];
+    cell.textContent = val.toString(16).padStart(2, '0');
+    if (i >= 24 && ever > 0) {
+      cell.className = 'hex-cell hidden-hit';
+    } else if (val !== 0) {
+      cell.className = 'hex-cell nz';
+    } else {
+      cell.className = 'hex-cell' + (i < 24 ? ' std' : '');
+    }
+  }
+  if (s.mi02_hidden_hits && s.mi02_hidden_hits.length > 0) {
+    const hb = document.getElementById('hiddenBanner');
+    hb.style.color = '#fbbf24';
+    hb.textContent = s.mi02_hidden_hits[s.mi02_hidden_hits.length - 1];
+  }
+  if (s.mi02_diff_log) {
+    const dl = document.getElementById('mi02DiffLog');
+    const txt = s.mi02_diff_log.length ? s.mi02_diff_log.join('\n') : 'No MI_02 byte diffs yet...';
+    if (dl.textContent !== txt) {
+      dl.textContent = txt;
+      dl.scrollTop = dl.scrollHeight;
+    }
+  }
+
+  // Update ATtiny1617 16-channel capacitive finger grid
+  if (s.attiny_cap_raw) {
+    attinyCapOn = !!s.attiny_cap_on;
+    const ba = document.getElementById('btnAttinyCap');
+    ba.textContent = 'ATtiny Capsense: ' + (attinyCapOn ? 'ON' : 'OFF');
+    ba.className = attinyCapOn ? 'active' : '';
+    document.getElementById('vAttinyStat').textContent = s.attiny_cap_status || 'Idle';
+    for (let i = 0; i < 16; i++) {
+      const raw = s.attiny_cap_raw[i] || 0;
+      const base = (s.attiny_cap_base && s.attiny_cap_base[i]) || 0;
+      const delta = Math.round(raw - base);
+      const el = attinyCells[i];
+      el.innerHTML = `<div style="font-weight:700;font-size:10px;">${ATTINY_CH[i]}</div><div style="font-size:12px;font-family:monospace;">${s.attiny_cap_frames ? (delta >= 0 ? '+' : '') + delta : '--'}</div><div style="font-size:9px;color:var(--muted);">${raw}</div>`;
+      if (delta >= 120) { el.style.background = 'rgba(251,113,133,0.45)'; el.style.borderColor = '#fb7185'; }
+      else if (delta >= 40) { el.style.background = 'rgba(52,211,153,0.30)'; el.style.borderColor = '#34d399'; }
+      else if (delta >= 15) { el.style.background = 'rgba(56,189,248,0.22)'; el.style.borderColor = '#38bdf8'; }
+      else { el.style.background = ''; el.style.borderColor = ''; }
+    }
+  }
+
+  // Update GPIO grid
+  for (const p of WATCH_PINS) {
+    const v = s.gpios[p];
+    const ch = s.gpio_changes[p] || 0;
+    const el = gpioCells[p];
+    const disp = v === undefined ? '--' : (v === -1 ? 'MUX' : v);
+    el.innerHTML = `<div style="font-weight:700">${p}</div><div>${disp}${ch ? ` Δ${ch}` : ''}</div>`;
+    el.className = 'gpio-chip' + (ch ? ' changed' : (v === 1 ? ' hi' : ''));
+  }
+  const evLog = document.getElementById('gpioEventLog');
+  evLog.textContent = (s.gpio_events && s.gpio_events.length) ? 'Last verified flips: ' + s.gpio_events.slice(-4).join('  |  ') : '';
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,97 @@
+---
+title: How We Got Here
+description: The step-by-step hardware detective story behind unlocking Pimax Sword's dormant ATtiny1617 capacitive finger-tracking hardware over pure USB
+---
+
+When Pimax shipped the **Sword** VR controller (after cancelling the *Sword Sense* finger-tracking variant in late 2021), teardowns and FCC filings (`2ARKN-SWORD`, PCB `SWORD_MB_R_DVT2`) showed something surprising: **the finger-tracking silicon was still soldered onto every retail controller**.
+
+Sitting right beside the handle's populated 20-pin `CAPSENSOR` flex connector is an **Atmel `ATtiny1617`** (`24-VQFN`, 14-channel QTouch PTC MCU) surrounded by `17` populated `0201` series resistors. Yet over USB, SteamVR saw only a 2018 Watchman v3 HDK controller (`HWID 0x90030006`) with five buttons, a thumb trackpad, and zero grip/finger tracking.
+
+Our goal was a strict engineering challenge: **find out where the `ATtiny1617` is wired, discover why it stays silent, and unlock its capacitive sensors purely over USB — without cracking open the shell or soldering jumper wires.**
+
+<img class="su-fig-light" src="/swordunlock/figures/fig1_journey_timeline_light.svg" alt="Six-stage pure-USB discovery timeline" />
+<img class="su-fig-dark" src="/swordunlock/figures/fig1_journey_timeline_dark.svg" alt="Six-stage pure-USB discovery timeline" />
+
+---
+
+## Stage 1 — Unlocking the Hidden Watchman v3 USB Debug Shell
+
+Out of the box, the Pimax Sword enumerates as `VID=0x28DE, PID=0x2300` with three HID interfaces (`MI_00..MI_02`). Sending Valve's volatile RAM-only feature command:
+
+```text
+SetFeature(MI_00, [0x12, 0x01])
+```
+
+re-enumerates the controller with a **4th HID interface (`MI_03`, Report ID `0x76`)** exposing an interactive FreeRTOS diagnostic shell (`help`, `info`, `config`, `get_gpio_level`, `set_gpio_mode`, `set_gpio_level`, `trackpad`, `battery`, `imu`, `led`, `power`, `reset`).
+
+This immediately yielded major wins — `1000 Hz ±16 G` IMU overclocking, Cirque `1CA037` thumb hover (`trackpad_z_on = 1200`), and the undocumented `trackpad raw` `8 × 8` mutual-capacitance matrix — **but also proved stock firmware had zero grip-tracking bytes** (`MI_02` bytes `24..63` were permanently `0x00`, and `MI_02` `VRC` opcodes `0x86`/`0x8C`/`0xB5` all returned `VRC: bad set`).
+
+---
+
+## Stage 2 — Exhausting All 48 Pins of the `ATSAMG55J19` Host MCU
+
+Because the debug shell let us inspect and safely probe unassigned `ATSAMG55J19` pins over USB, we built a hardware-validated bus scanner:
+
+1. **Positive control on `TWI2` (`PA5`/`PA6`):** Confirmed `0x55` (`bq27520-G4` fuel gauge) and `0x6B` (`bq24297` charger) 3/3 times.
+2. **All 8 `TWI0..TWI7` buses & `SPI0/1/3/5`:** Mapped every single button (`PB10`, `PA19`, `PA17`, `PA2`, `PB11`), Cirque `1CA037` (`SPI1 CS=PA28`, hidden channels `16..31` verified unconnected), `MPU-6500` (`SPI3 CS=PB14`, proving 4 KB of undocumented DMP SRAM alive!), and `nRF52832` (`SPI3 CS=PB15`).
+3. **Final accounting (`48 / 48` pins):** Every pin on the `ATSAMG55J19` matched Valve's stock `HDK_REF_OBJ` (`0x90030006`) board table. **There was no direct wire between `ATSAMG55J19` and `ATtiny1617`.**
+
+---
+
+## Stage 3 — Synthesizing an Open-Source `iCE40HX8K` FPGA X-Ray
+
+Next suspect: the expensive **Lattice `iCE40HX8K-CB132`** FPGA. Why put an 8K-LUT FPGA on the controller if it wasn't helping route extra I/O?
+
+First, we swept **9,800+ I²C, SPI, wake, and UPDI combinations** across the stock bitstream's 7 free GPIOs (`FG1, FG2, FG5..FG9`) via `MI_00 0x0A/0x0B` (`341 Hz`) — and discovered `FG3` is Cirque `1CA037`'s active-HIGH hardware reset, while `FG4` is `pin_app_power_enable`. Still zero hits on `ATtiny1617`.
+
+Then we audited all 34 Watchman v3 `.fw` images in SteamVR and uncovered a pivotal fact: **Watchman v3 HDK `.fw` images use an open 56-byte `0xC0DEA1DE` + IEEE `CRC32` footer with no cryptographic signature check.** Using Project IceStorm (`yosys`, `nextpnr-ice40`, `icetime`), we synthesized a **`74.06 MHz` custom hardware X-ray probe bitstream** (`firmware/fpga/gen_fpga_probe.py`), flashed it cleanly with unmodified `lighthouse_watchman_update.exe --target=ice40`, and electrically characterized **all `95 / 95` user I/O balls** on live silicon (including hardware `48 MHz` `115.2 kbps` UPDI bursts!).
+
+The result was airtight: **every single ball on `iCE40HX8K-CB132` was accounted for** (`56` Lighthouse 2.0 optical photodiode lines, `19` electrically floating NC balls, `10` `FG0..FG9`, `4` `SPI5`, `4` clock/IRQ/sync, `2` `PB12`/`PA25`). The FPGA was 100% dedicated to Lighthouse optical tracking and had **zero copper connection to `ATtiny1617`**.
+
+---
+
+## Stage 4 — The Breakthrough: `nRF52832` Was the Bridge All Along
+
+Only one programmable chip remained on `SWORD_MB_R_DVT2`: the **Nordic `nRF52832`** wireless radio MCU on the back of the board — physically right behind `ATtiny1617`!
+
+Earlier `--target=nrf52` tests had returned `RF update: 1 FAIL` because `lighthouse_watchman_update.exe` appends its own 56-byte `0xC0DEA1DE` footer to the file you pass it (doubling the footer when given a `.fw`). Passing a raw `.bin` succeeded (`RF update: 0 PASS`) cleanly on both stock factory radio firmware and our custom `64 MHz` `nrfscan` diagnostic extension (`firmware/nrf52832/nrfscan.c`).
+
+The moment our 32-GPIO X-ray (`PULL=0`) ran on `nRF52832`, **three pins lit up like beacons**:
+
+| `nRF52832` Pin | Electrical State | Connected `ATtiny1617` Pin | Role |
+|---|---|---|---|
+| **`P0.23`** | External Pull-Up (`EXT_PU`) | **`PA2`** (`USART0` Alt `RXD`) | Host &rarr; ATtiny (`38,400 bps` 8N1) |
+| **`P0.24`** | Active Push-Pull HIGH (`HARD_HI`) | **`PA1`** (`USART0` Alt `TXD`) | ATtiny &rarr; Host (`38,400 bps` 8N1) |
+| **`P0.08`** | External Pull-Up (`EXT_PU`) | **`PB3`** (`BOOT_EN`) | Active-LOW Bootloader Select |
+
+Pulling `P0.08` LOW and speaking `38,400 bps` 8N1 on `NRF_UART0` immediately received a **`0xA5` bootloader banner** — and sending `STK_READ_SIGN` (`75 20`) returned:
+
+```text
+14 1e 94 20 10 a5   -->   Atmel ATtiny1617 (Signature 0x1E 0x94 0x20)!
+```
+
+---
+
+## Stage 5 — Solving the Mystery of Why Finger Tracking Never Shipped
+
+Through the newly unlocked `nRF52832 ↔ ATtiny1617` UART0 bridge, we read out and disassembled the **entire 16 KB `ATtiny1617` flash (`0x0000..0x3FFF`)** and live silicon fuses (`0x1280..0x128A`):
+
+<img class="su-fig-light" src="/swordunlock/figures/fig4_attiny_flash_memory_light.svg" alt="ATtiny1617 16 KB flash layout and verified silicon fuses" />
+<img class="su-fig-dark" src="/swordunlock/figures/fig4_attiny_flash_memory_dark.svg" alt="ATtiny1617 16 KB flash layout and verified silicon fuses" />
+
+What we found solved the multi-year mystery completely:
+
+1. **`0x0000..0x0653` (`1,620 B`):** Pimax's custom `STK500v1` UART bootloader — hardware write-protected by fuse **`BOOTEND = 0x08`** (`2,048 B`, `0x0000..0x07FF`).
+2. **`0x0800..0x3FFF` (`14,336 B`):** **100% erased `0xFF`!** Pimax never flashed an application onto `ATtiny1617` before shipping retail controllers.
+3. **`LOCKBIT = 0xC5`:** Completely **unlocked**, ready to accept new open-source firmware at `0x0800` straight through the factory bootloader over pure USB!
+
+---
+
+## Stage 6 — Open-Source `CAP1617v1` Pure-USB Finger Tracking
+
+Because `BOOTEND = 8` makes the factory bootloader unbrickable in silicon, we built the complete open-source 4-hop stack:
+
+- **`firmware/attiny1617/attiny1617_capsense.c` (`CAP1617v1`):** Scans all **15 hardware `ADC0`/`ADC1` PTC electrodes** via differential rail-to-rail CVD (`V_B - V_A`), plus `PB2` RC timing and a **`15 × 15` mutual-capacitance matrix**, with dual bootloader escapes (`'B' 0xEE 0x55` or holding `PB3` LOW > `60 ms`).
+- **`firmware/nrf52832/nrfscan.c` (`v9`):** Full-duplex hardware `NRF_UART0` + atomic bootloader-guarded `STK500v1` 64-byte page programmer (`sub=0x14`, rejecting any `waddr < 0x0400` and readback-verifying `64/64` bytes per page).
+- **`firmware/samg55/capscan.c`:** Minimal `ATSAMG55` `audio rf` CLI hook forwarding paced `SPI3` frames to `nRF52832` without disturbing stock IMU, optical tracking, or USB HID.
+- **`host/visualizer/sword_visualizer.py`:** Live `1000 Hz` 3D AHRS, `8 × 8` Cirque heatmap, `iCE40HX8K` tap, and 16-channel `ATtiny1617` grip bar dashboard at `http://127.0.0.1:8765`.

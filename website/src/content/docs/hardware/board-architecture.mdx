@@ -1,0 +1,58 @@
+---
+title: 8-Chip Board Architecture
+description: Complete silicon-verified bus topology and pinout ledger for the Pimax Sword SWORD_MB_R_DVT2 PCB
+---
+
+Every Pimax Sword controller (`SWORD_MB_R_DVT2`, FCC `2ARKN-SWORD`) is built around an **8-chip Watchman v3 architecture** paired with Pimax's custom `ATtiny1617` capacitive finger-sensing subsystem.
+
+<img class="su-fig-light" src="/swordunlock/figures/fig2_silicon_architecture_light.svg" alt="SWORD_MB_R_DVT2 8-chip hardware architecture and verified bus topology" />
+<img class="su-fig-dark" src="/swordunlock/figures/fig2_silicon_architecture_dark.svg" alt="SWORD_MB_R_DVT2 8-chip hardware architecture and verified bus topology" />
+
+---
+
+## 1. Onboard Silicon Inventory
+
+| # | Chip | Package | Bus / Interface | Verified Live Identity & Role |
+|---|---|---|---|---|
+| 1 | **Atmel `ATSAMG55J19`** | 64-QFN | USB HID (`28DE:2300`) | `120 MHz` ARM Cortex-M4 main MCU (`512 KB` flash, `176 KB` SRAM). Runs Watchman v3 + `capscan`. |
+| 2 | **Lattice `iCE40HX8K`** | `CB132` BGA | `SPI5` (`10 MHz` / `100 kHz`) | `v531` (`0x0213`), `48.0 MHz` clock (`G14`). Decodes 26 Lighthouse 2.0 `TS4231` optical receivers; `FG3` resets Cirque; `FG4` holds `app_power_enable`. |
+| 3 | **Nordic `nRF52832`** | `QFAAF0` QFN | `SPI3` (`CS=PB15`, `IRQ=PB8`) | `64 MHz` ARM Cortex-M4F 2.4 GHz radio + **physical UART0 bridge (`P0.23/P0.24/P0.08`) to `ATtiny1617`!** |
+| 4 | **Atmel `ATtiny1617`** | 24-VQFN | `nRF52832` `UART0` (`38.4 kbps`) | Signature `0x1E 0x94 0x20`, `10 MHz`, `16 KB` flash, `14+` QTouch PTC series resistors &rarr; 20-pin `CAPSENSOR` handle flex. |
+| 5 | **Cirque `1CA037` ("Rushmore")** | Trackpad flex | `SPI1` (`CS=PA28`, Mode 2, `6 MHz`) | Gen4 32-ch raw capacitive AFE (`[reg<<1, 0xFB]` read, `[0xFF, reg<<1, data]` write). Thumb pad `166.7 Hz` + `8×8` raw mutual-cap matrix (`~9.3 Hz`). |
+| 6 | **InvenSense `MPU-6500`** | QFN | `SPI3` (`CS=PB14`, `20 MHz`) | Verified `WHO_AM_I = 0x70`, `1000 Hz ±16 G` / `±2000 dps`, die temp `~32.9 °C`, and full **4 KB (16 × 256 B banks) undocumented DMP SRAM proven live**. |
+| 7 | **TI `bq24297`** | 28-QFN | `TWI2` (`0x6B`) | USB Li-Po charger PMIC (`500 mA` USB, `896 mA` fast charge, `128 mA` termination, `5.00 V / 1.5 A` OTG boost). Must enforce `4208 mV` ceiling! |
+| 8 | **TI `bq27520-G4`** | DSBGA | `TWI2` (`0x55`) | Battery fuel gauge (`~869 mAh` nominal capacity, live voltage, current, SOC %, and internal/external thermistors). |
+
+---
+
+## 2. Complete `ATSAMG55J19` 48-Pin Map (`48 / 48` Verified)
+
+Cross-verified directly against live hardware (`MI_03` GPIO probes) and Valve's `HDK_REF_OBJ` (`0x90030006`) board table:
+
+| Functional Group | Pins | Verified Hardware Role |
+|---|---|---|
+| **USB Full-Speed** | `PA21` (`DM`), `PA22` (`DP`), `PA20` (`VBUS_INT`) | Active USB transport (**DO NOT TOUCH `PA20`–`PA22`**) |
+| **Debug / Flash Erase** | `PB4` (`BATT_INT`), `PB5..PB7` (SWD/JTAG), `PB12` (`FPGA_RST` / `EFC_ERASE`) | **DO NOT TOUCH** |
+| **RGB Status LED** | `PA0` (Red), `PA1` (Green), `PA23` (Blue) | Active-LOW hardware PWM (`TC0`) / direct GPIO on `2018-11-09` |
+| **5 Mechanical Buttons** | `PB10` (Trigger), `PA19` (Grip), `PA17` (Menu), `PA2` (System), `PB11` (Trackpad Click) | Active-LOW with internal pull-up (100% hardware-verified 1-to-1) |
+| **`SPI1` (Cirque `1CA037`)** | `PA27` (SCK), `PB2` (MISO), `PB3` (MOSI), `PA28` (CS0), `PA29` (`MUX_SEL`), `PA30` (`DREADY`) | Thumb trackpad (`6 MHz`, Mode 2); `SPI_FLASH` shares `SPI1` mux |
+| **`SPI3` (IMU &amp; Radio)** | `PB13` (SCK), `PA4` (MISO), `PA3` (MOSI), `PB14` (`MPU-6500` CS), `PB15` (`nRF52832` CS), `PA24` (`IMU_INT`), `PB8` (`RADIO_IRQ`) | Shared high-speed sensor &amp; radio bridge (`capscan` paces `CS=PB15`) |
+| **`SPI5` (`iCE40HX8K`)** | `PA14` (SCK), `PA12` (MISO), `PA13` (MOSI), `PA11` (CS), `PA18` (`CONF_RST`), `PA25` (`CDONE`), `PA26` (`OVF`), `PA31` (`CORE_PWR`), `PB9` (`DREADY`) | FPGA configuration &amp; optical packet stream (**DO NOT pull `PA18` LOW**) |
+| **`TWI2` (Power I²C)** | `PA5` (`TWCK2` SCL), `PA6` (`TWD2` SDA) | `bq27520-G4` (`0x55`) + `bq24297` (`0x6B`) (**DO NOT re-mux**) |
+| **Haptics &amp; Hall Trigger** | `PA15`, `PA16` (Haptics), `PB1` (`HALL_EN` / `ADC_AD5`) | Haptics via `MI_02 0x8F`; keep `trigger = false` in config |
+| **Standard Watchman UART0** | `PA9` (`RXD0`), `PA10` (`TXD0`), `PB0` | Unconnected to `ATtiny1617` (`0` I²C/SPI/UART hits) |
+| **Hard-Grounded Unused** | `PA7`, `PA8` | Hard-tied LOW on PCB |
+
+---
+
+## 3. `ATSAMG55J19` Internal Flash Partition Table (`MI_03 flash_info`)
+
+| Partition | Address Range | Size | Purpose |
+|---|---:|---:|---|
+| `bootloader` | `0x00000..0x11FFF` | `72 KB` | Watchman v3 USB bootloader (`28DE:2301`) — **never flash** |
+| `application` | `0x12000..0x43FFF` | `200 KB` | Watchman v3 app + `capscan` hook |
+| `ice40_image` | `0x44000..0x57FFF` | `80 KB` | Compressed `iCE40HX8K-CB132` bitstream (`~69 KB` used) |
+| `scratchpad` | `0x58000..0x79FFF` | `136 KB` | OTA staging buffer |
+| `trackpad` | `0x7A000..0x7BFFF` | `8 KB` | Unused (`0 B`) |
+| `stored_conf` | `0x7C000..0x7DFFF` | `8 KB` | Zlib-compressed `sword_config.json` (`~1.8 KB` used) |
+| `descriptors` | `0x7E000..0x7FFFF` | `8 KB` | USB descriptors (`360 B`) |

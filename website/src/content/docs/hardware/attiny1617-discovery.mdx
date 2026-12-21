@@ -1,0 +1,61 @@
+---
+title: ATtiny1617 & nRF52832 Discovery
+description: Exact wiring, UART0 protocol, disassembled factory STK500v1 bootloader behavior, and live silicon fuse map of the Pimax Sword ATtiny1617
+---
+
+Once both `ATSAMG55J19` (`48/48` pins) and `iCE40HX8K-CB132` (`95/95` balls) were proven electrically isolated from the `ATtiny1617`, all evidence pointed to the **`Nordic nRF52832`** located directly behind the `ATtiny1617` on the underside of `SWORD_MB_R_DVT2`.
+
+---
+
+## 1. Unlocking `nRF52832` Over Pure USB
+
+Stock Watchman v3 communicates with the `nRF52832` over `SPI3` (`CS = PB15`, `IRQ = PB8`). We confirmed the radio runs unmodified Valve 2018 transceiver firmware (`0x5A873A09`), replying cleanly to live SPIS opcodes `0x58 ('X')`, `0x63 ('c')`, and `0x53 ('S')`.
+
+To flash custom diagnostic code onto `nRF52832` via unmodified `lighthouse_watchman_update.exe --target=nrf52`, we uncovered one crucial detail: **the updater appends its own 56-byte `0xC0DEA1DE` footer internally** (via `_lwu_tmp_file`), so you must pass a **raw `.bin` image**, not a pre-wrapped `.fw` file.
+
+With raw `.bin` flashing verified 100% reversible back to stock `watchmanv3_module_20180216_v1518811657.bin`, we deployed our `64 MHz` `nrfscan` extension (`firmware/nrf52832/nrfscan.c`), keeping Valve's stock radio protocol intact while adding diagnostic subcommands (`0x7A` SPI frames).
+
+---
+
+## 2. Exact `nRF52832 ↔ ATtiny1617` Pinout
+
+A zero-pull (`PULL=0`) 32-GPIO X-ray immediately pinpointed three live pins directly wired to `ATtiny1617`:
+
+| `nRF52832` GPIO | Idle Readback | `ATtiny1617` Pin | Signal &amp; Live Proof |
+|---|---|---|---|
+| **`P0.23`** | External Pull-Up | **`PA2`** (`USART0` Alt `RXD`) | Host TX &rarr; ATtiny RX (`38,400 bps` 8N1, measured `25.75 µs/bit` = `38,835 bps`, `NRF_UART0 BAUDRATE = 0x009F0000`) |
+| **`P0.24`** | Active Push-Pull HIGH | **`PA1`** (`USART0` Alt `TXD`) | ATtiny TX &rarr; Host RX (emits `0xA5` ready banner on bootloader entry) |
+| **`P0.08`** | External Pull-Up | **`PB3`** (`BOOT_EN`, active-LOW) | Verified live: pulling `P0.08` LOW flipped `ATtiny1617 PORTB.IN` from `0xFF &rarr; 0xF7` (bit 3) |
+
+---
+
+## 3. Factory `STK500v1` Bootloader Disassembly & Live Fuse Map
+
+By capturing and disassembling the entire 16 KB `ATtiny1617` flash (`0x0000..0x3FFF`) and reading live silicon fuses (`0x1280..0x128A`) over pure USB, we obtained a complete ground-truth map of how Pimax configured the chip at the factory:
+
+<img class="su-fig-light" src="/swordunlock/figures/fig4_attiny_flash_memory_light.svg" alt="ATtiny1617 16 KB flash layout and live fuses" />
+<img class="su-fig-dark" src="/swordunlock/figures/fig4_attiny_flash_memory_dark.svg" alt="ATtiny1617 16 KB flash layout and live fuses" />
+
+### Live Silicon Fuses (`0x1280..0x128A`)
+
+| Fuse Register | Address | Measured Value | Meaning |
+|---|---:|---:|---|
+| `WDTCFG` | `0x1280` | `0x00` | Watchdog timer disabled |
+| `BODCFG` | `0x1281` | `0x00` | Brown-out detector disabled |
+| `OSCCFG` | `0x1282` | `0x02` | `20 MHz` internal oscillator (prescaled `/2` = `10 MHz` CPU clock) |
+| `SYSCFG0` | `0x1285` | `0xF6` | `RSTPINCFG = 1` (`PA0` configured as `UPDI`, not hardware reset) |
+| `APPEND` | `0x1287` | `0x00` | Entire region above `BOOTEND` is executable application code |
+| **`BOOTEND`** | `0x1288` | **`0x08`** | **`0x0000..0x07FF` (`2,048 B`) hardware write-protected boot section** |
+| **`LOCKBIT`** | `0x128A` | **`0xC5`** | **UNLOCKED** (flash reads/writes allowed) |
+
+### Key Bootloader Findings From Machine Code
+
+- **Size &amp; Location:** `1,620 B` active machine code at `0x0000..0x0653`, followed by `0xFF` padding through `0x07FF`.
+- **Factory Application Flash (`0x0800..0x3FFF`):** **100% erased `0xFF`!** `USERROW` and `EEPROM` are also all `0xFF`.
+- **Reset Flow:** On reset, the bootloader reads `VPORTB.IN` bit 3 (`PB3` / `nRF52 P0.08`):
+  - If **LOW**: stays in `STK500v1` UART bootloader mode (`38,400 bps` 8N1), sends a **`0xA5` ready byte** after every response, programs 64-byte pages via `NVMCTRL` Erase+Write Page, and exits on `0x51 0x20` (`STK_LEAVE_PROGMODE`) via `RSTCTRL.SWRR = 1`.
+  - If **HIGH**: executes `icall 0x0400` (**byte address `0x0800`**) to jump straight into application firmware!
+
+:::caution[Factory Bootloader Odd-Length `STK_READ_PAGE` Quirk]
+Disassembly of Pimax's `STK_READ_PAGE` handler (`0x01AE`) revealed that it decrements the requested byte count by 2 (`subi len, 2; brne`). Sending an **odd** byte length wraps past zero and streams memory continuously until power-cycled. Because `ATtiny1617` shares the always-on `3.3 V` rail with no separate reset pin (`SYSCFG0 = 0xF6`), our atomic flasher in `nrfscan v9` (`sub = 0x14`) strictly enforces **64-byte aligned even transfers** and validates every byte in hardware on the `nRF52832` so a dropped USB packet can never send a malformed length to the bootloader. If an odd-length read is ever triggered accidentally, popping the removable Sony NP-BX1 battery out for 2 seconds clears it immediately with zero shell opening.
+:::

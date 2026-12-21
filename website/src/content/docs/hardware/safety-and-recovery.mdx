@@ -1,0 +1,88 @@
+---
+title: Safety, Li-Po Guard & Recovery
+description: Hardware battery voltage protection (4208 mV Li-Po guard), forbidden ATSAMG55 pins, brick-proof ATtiny1617 flashing, and 1-command rollback to stock firmware
+---
+
+Hardware hacking is only fun when your controller stays healthy. Every tool in **SwordUnlock** enforces hardware-verified guardrails learned directly on live `SWORD_MB_R_DVT2` silicon.
+
+---
+
+## 1. Critical Battery Protection: `4208 mV` Li-Po Charge Guard
+
+:::danger[Never Run Stock `2018-11-09` (`0x81020006`) Without the `4208 mV` Guard!]
+The Pimax Sword uses a removable **`4.20 V` Sony NP-BX1 Li-Po cell**. Valve's `2018-11-09` (`MIRAGE_CONTROLLER` / Vive Pro) firmware defaults to a **`4,400 mV` LiHV** charge ceiling! When we first migrated to `2018-11-09`, the `bq24297` charger immediately began fast-charging at `4,229 mV / 364 mA` until we pushed `"charge_voltage_limit_mv": 4208` into `firmware_config`, which immediately dropped the charger into clean termination (`32 mA -> 0 mA`).
+:::
+
+Every SwordUnlock config template and `switch_official_fw.py` automatically downloads your controller's **own** factory calibration JSON and enforces:
+
+```json
+{
+  "firmware_config": {
+    "debug": true,
+    "trigger": false,
+    "charge_voltage_limit_mv": 4208,
+    "imu_rate": 1000,
+    "imu_accel_scale": 16,
+    "trackpad_z_on": 1200,
+    "trackpad_z_off": 1000
+  }
+}
+```
+
+And `sword_visualizer.py` continuously polls `bq27520` / `bq24297` telemetry and displays a live **`4208 mV` Li-Po Guard** badge in the dashboard.
+
+---
+
+## 2. Why `"trigger": false` Is Mandatory
+
+Factory Pimax Sword SPI flash contains `"trigger": true`, **but** factory internal MCU `stored_conf` (`0x7C000`) was left empty (`2 B`), so retail controllers actually booted with `trigger = FALSE`.
+
+When `uploadconfig` populates `stored_conf` with `"trigger": true`, `PB1` (`ADC_AD5` / `pin_hall_sensor_enable`) begins pulsing continuously and Watchman repeatedly crashes into the `28DE:2301` red-flashing bootloader. Keeping **`"trigger": false`** keeps persistent `debug = true` rock-solid (verified across **6h 53m+** continuous uptime with zero resets).
+
+---
+
+## 3. Forbidden `MI_03` Commands & Pins
+
+The interactive safe shell inside `sword_visualizer.py` automatically blocks these dangerous commands and pins:
+
+| Category | Blocked Item | Why It Is Dangerous |
+|---|---|---|
+| **Flash Destruction** | `flash_reset`, `user_flash erase`, `MI_03` Feature `0x75` | Can erase internal flash, HWID, or factory calibration |
+| **Power &amp; Reset Pins** | `PA20` (`VBUS_INT` / LDO hold), `PA18` (`FPGA_CONF_RST`) | Pulling LOW powers off or hard-resets the MCU |
+| **USB Bus** | `PA21` (`DM`), `PA22` (`DP`) | Drops active USB connection |
+| **Flash Erase &amp; SWD** | `PB12` (`EFC_ERASE`), `PB4..PB7` | Hardware flash erase / debug pins |
+| **Power I²C (`TWI2`)** | `PA5` (`SCL`), `PA6` (`SDA`) | Re-muxing breaks `bq27520` fuel gauge until cold reset |
+| **Watchdog &amp; Shell** | `wdt`, rapid multi-command bursts in one `0x76` packet | `shell` (FreeRTOS pri 7) outranks `wdt` (pri 6); always send **1 command per packet** |
+| **Bootloader Target** | `--target=bootloader` | **NEVER** flash the Watchman bootloader |
+
+---
+
+## 4. Brick-Proof `ATtiny1617` Architecture
+
+Flashing `CAP1617v1` onto the `ATtiny1617` is protected by **three independent layers**:
+
+1. **Silicon Hardware Fuse (`BOOTEND = 0x08`):** The `ATtiny1617` hardware memory controller physically blocks any `NVMCTRL` write or erase inside `0x0000..0x07FF`, making it impossible to corrupt Pimax's factory `STK500v1` bootloader over UART.
+2. **Atomic `nrfscan v9` Page Guard (`sub = 0x14`):** Rejects any word address `< 0x0400` (`byte addr < 0x0800`), performs each 64-byte `STK500v1` load/program/verify sequence locally on the 64 MHz `nRF52832` (immune to USB jitter), and requires `64 / 64` bit-exact readback match per page.
+3. **Dual Bootloader Escape in `CAP1617v1`:**
+   - **Software escape:** Send `0x42 0xEE 0x55` (`'B' 0xEE 0x55`) to trigger `RSTCTRL.SWRR = 1`.
+   - **Hardware-pin escape:** Hold `nRF52 P0.08` (`ATtiny PB3`) LOW for `> 60 ms` — `CAP1617v1` polls `PB3` in its main loop and resets straight back into the factory `STK500v1` bootloader!
+
+---
+
+## 5. One-Command Recovery to Stock Valve Firmware
+
+Every chip modified by SwordUnlock can be returned to exact unmodified factory firmware in seconds using your local SteamVR installation:
+
+```powershell
+# 1. If stuck in red-flashing bootloader (28DE:2301), reboot or set HWID:
+& "C:\Program Files (x86)\Steam\steamapps\common\SteamVR\tools\lighthouse\bin\win32\lighthouse_watchman_update.exe" -Rw3
+
+# 2. Restore exact factory iCE40HX8K v2.19 (v531) FPGA bitstream:
+python host/swordunlock/switch_official_fw.py --restore-fpga
+
+# 3. Restore official Valve-signed Watchman v3 app (2018-05-18 HDK or 2018-11-09 Mirage):
+python host/swordunlock/switch_official_fw.py --to 2018-05-18
+
+# 4. Restore exact factory nRF52832 radio firmware (extract raw .bin from watchmanv3_module_20180216_v1518811657.fw):
+# lighthouse_watchman_update.exe -s <SERIAL> --target=nrf52 --force-update watchmanv3_module_20180216_v1518811657.bin
+```

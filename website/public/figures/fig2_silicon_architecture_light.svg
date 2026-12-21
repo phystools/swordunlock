@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 492" role="img" aria-label="SWORD_MB_R_DVT2 8-Chip Hardware Architecture">
+  <defs>
+    <style>
+      .t-title { font: 700 20px 'Roboto', system-ui, sans-serif; fill: #2d3139; }
+      .t-sub   { font: 400 13px 'Roboto', system-ui, sans-serif; fill: #7b8498; }
+      .t-h     { font: 700 14px 'Roboto', system-ui, sans-serif; fill: #2d3139; }
+      .t-b     { font: 400 12px 'Roboto', system-ui, sans-serif; fill: #555d6e; }
+      .t-m     { font: 500 11.5px 'Roboto Mono', monospace; fill: #2d3139; }
+      .t-ms    { font: 500 10.5px 'Roboto Mono', monospace; fill: #7b8498; }
+      .t-tag   { font: 700 10.5px 'Roboto Mono', monospace; }
+    </style>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#5c6bc0"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#3ca39a"/>
+    </marker>
+    <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#98a2b3"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="492" rx="14" fill="#ffffff"/>
+  <text x="36" y="42" class="t-title">SWORD_MB_R_DVT2 Verified 8-Chip Hardware Architecture</text>
+  <text x="36" y="64" class="t-sub">100% silicon-verified bus topology (48/48 ATSAMG55 pins · 95/95 iCE40HX8K balls · 32/32 nRF52832 GPIOs · 22/22 ATtiny1617 I/Os)</text>
+  <rect x="36" y="185" width="136" height="106" rx="12" fill="#f6f7fa" stroke="#dce1ec"/>
+  <text x="104" y="217" text-anchor="middle" class="t-h">USB Host PC</text>
+  <text x="104" y="238" text-anchor="middle" class="t-ms">VID 28DE:2300</text>
+  <text x="104" y="256" text-anchor="middle" class="t-ms">MI_00..MI_03</text>
+  <text x="104" y="274" text-anchor="middle" class="t-ms">HID Debug CLI</text>
+  <rect x="224" y="146" width="236" height="184" rx="14" fill="#edf0fc" stroke="#5c6bc0" stroke-width="1.8"/>
+  <text x="342" y="176" text-anchor="middle" class="t-h">ATSAMG55J19</text>
+  <text x="342" y="196" text-anchor="middle" class="t-tag" fill="#5c6bc0">120 MHz Cortex-M4 · 48/48 Pins</text>
+  <text x="242" y="222" class="t-ms">SPI5  → iCE40HX8K FPGA</text>
+  <text x="242" y="242" class="t-ms">SPI1  → Cirque 1CA037 (PA28)</text>
+  <text x="242" y="262" class="t-ms">SPI3  → MPU-6500 + nRF52832</text>
+  <text x="242" y="282" class="t-ms">TWI2  → bq24297 + bq27520</text>
+  <text x="242" y="302" class="t-ms">GPIO  → 5 Buttons + Hall + LED</text>
+  <rect x="524" y="96" width="298" height="98" rx="12" fill="#f6f7fa" stroke="#dce1ec"/>
+  <text x="542" y="122" class="t-h">Lattice iCE40HX8K-CB132</text>
+  <text x="542" y="141" class="t-ms">v531 (0x0213) · 48.0 MHz · 95/95 Balls</text>
+  <text x="542" y="160" class="t-b">26× TS4231 optical diodes · FG3 = Cirque RST</text>
+  <text x="542" y="180" class="t-tag" fill="#7b8498">ZERO WIRE PATH TO ATtiny1617</text>
+  <rect x="858" y="96" width="306" height="98" rx="12" fill="#f6f7fa" stroke="#dce1ec"/>
+  <text x="876" y="122" class="t-h">Cirque 1CA037 ("Rushmore")</text>
+  <text x="876" y="141" class="t-ms">SPI1 CS=PA28 · Reset=FG3 · 166 Hz</text>
+  <text x="876" y="160" class="t-b">Thumb pad · 8×8 raw mutual-cap matrix</text>
+  <text x="876" y="180" class="t-ms">Hidden ch 16..31 verified unconnected</text>
+  <rect x="224" y="376" width="236" height="86" rx="12" fill="#f6f7fa" stroke="#dce1ec"/>
+  <text x="242" y="402" class="t-h">MPU-6500 + Power ICs</text>
+  <text x="242" y="422" class="t-ms">SPI3 PB14: 1000 Hz ±16G IMU</text>
+  <text x="242" y="440" class="t-ms">TWI2 0x6B/0x55: 4208 mV Guard</text>
+  <rect x="524" y="232" width="640" height="230" rx="16" fill="#e6f5f3" stroke="#3ca39a" stroke-width="1.8" stroke-dasharray="6 4"/>
+  <text x="544" y="258" class="t-tag" fill="#3ca39a">DISCOVERED PURE-USB CAPACITIVE FINGER-TRACKING BRIDGE</text>
+  <rect x="544" y="274" width="234" height="168" rx="12" fill="#ffffff" stroke="#5c6bc0" stroke-width="1.6"/>
+  <text x="661" y="302" text-anchor="middle" class="t-h">Nordic nRF52832</text>
+  <text x="661" y="321" text-anchor="middle" class="t-tag" fill="#5c6bc0">64 MHz · nrfscan Bridge</text>
+  <text x="562" y="348" class="t-ms">SPIS1 CS=PB15, IRQ=P0.20</text>
+  <text x="562" y="368" class="t-ms">P0.23 → TXD (38.4k 8N1)</text>
+  <text x="562" y="388" class="t-ms">P0.24 ← RXD (38.4k 8N1)</text>
+  <text x="562" y="408" class="t-ms">P0.08 → PB3 BOOT_EN</text>
+  <text x="562" y="428" class="t-ms">Atomic STK500 sub=0x14</text>
+  <rect x="846" y="274" width="298" height="168" rx="12" fill="#ffffff" stroke="#3ca39a" stroke-width="1.8"/>
+  <text x="995" y="302" text-anchor="middle" class="t-h">Atmel ATtiny1617</text>
+  <text x="995" y="321" text-anchor="middle" class="t-tag" fill="#3ca39a">Sig 1E 94 20 · CAP1617v1 @ 0x0800</text>
+  <text x="864" y="348" class="t-ms">PA2(RXD) / PA1(TXD) / PB3(BOOT)</text>
+  <text x="864" y="368" class="t-ms">ADC0 (0x0600): PA3..7, PB0/1/4/5</text>
+  <text x="864" y="388" class="t-ms">ADC1 (0x0640): PC0..PC5 + PB2 RC</text>
+  <text x="864" y="408" class="t-ms">14+ PTC Resistors → 20-Pin Flex</text>
+  <text x="864" y="428" class="t-tag" fill="#3ca39a">16-Ch Self CVD + 15×15 Mutual</text>
+  <line x1="172" y1="238" x2="220" y2="238" stroke="#5c6bc0" stroke-width="2.4" marker-end="url(#arr)"/>
+  <path d="M 460 184 L 492 184 L 492 144 L 520 144" fill="none" stroke="#98a2b3" stroke-width="2" marker-end="url(#arr-muted)"/>
+  <line x1="822" y1="144" x2="854" y2="144" stroke="#98a2b3" stroke-width="2" marker-end="url(#arr-muted)"/>
+  <line x1="342" y1="330" x2="342" y2="372" stroke="#98a2b3" stroke-width="2" marker-end="url(#arr-muted)"/>
+  <path d="M 460 278 L 492 278 L 492 358 L 540 358" fill="none" stroke="#5c6bc0" stroke-width="2.6" marker-end="url(#arr)"/>
+  <text x="480" y="330" class="t-tag" fill="#5c6bc0" transform="rotate(-90 480 330)">SPI3</text>
+  <line x1="778" y1="340" x2="842" y2="340" stroke="#3ca39a" stroke-width="2.4" marker-end="url(#arr-teal)"/>
+  <line x1="842" y1="364" x2="778" y2="364" stroke="#3ca39a" stroke-width="2.4" marker-end="url(#arr-teal)"/>
+  <line x1="778" y1="388" x2="842" y2="388" stroke="#5c6bc0" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arr)"/>
+  <text x="812" y="332" text-anchor="middle" class="t-ms">P0.23</text>
+  <text x="812" y="357" text-anchor="middle" class="t-ms">P0.24</text>
+  <text x="812" y="406" text-anchor="middle" class="t-ms">P0.08</text>
+</svg>

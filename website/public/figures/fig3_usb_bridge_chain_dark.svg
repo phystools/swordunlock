@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 418" role="img" aria-label="Pure-USB 4-Hop Capacitive Telemetry Pipeline">
+  <defs>
+    <style>
+      .t-title { font: 700 20px 'Roboto', system-ui, sans-serif; fill: #dce0e8; }
+      .t-sub   { font: 400 13px 'Roboto', system-ui, sans-serif; fill: #8a92a3; }
+      .t-h     { font: 700 14px 'Roboto', system-ui, sans-serif; fill: #dce0e8; }
+      .t-b     { font: 400 12px 'Roboto', system-ui, sans-serif; fill: #b4bccb; }
+      .t-m     { font: 500 11.5px 'Roboto Mono', monospace; fill: #dce0e8; }
+      .t-ms    { font: 500 10.5px 'Roboto Mono', monospace; fill: #8a92a3; }
+      .t-tag   { font: 700 10.5px 'Roboto Mono', monospace; }
+    </style>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#8f9ceb"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#62c6bc"/>
+    </marker>
+    <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#6d768a"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="418" rx="14" fill="#181a20"/>
+  <text x="36" y="42" class="t-title">Pure-USB 4-Hop Capacitive Telemetry Pipeline</text>
+  <text x="36" y="64" class="t-sub">Single-packet streaming architecture delivering all 16 raw finger electrodes from handle flex to live browser dashboard in ~10.5 ms</text>
+  <rect x="36" y="96" width="256" height="186" rx="14" fill="#20232b" stroke="#8f9ceb" stroke-width="1.6"/>
+  <text x="54" y="124" class="t-tag" fill="#8f9ceb">HOP 1 · HOST PC</text>
+  <text x="54" y="148" class="t-h">Python Stdlib + Win32 HID</text>
+  <line x1="54" y1="162" x2="274" y2="162" stroke="#303645"/>
+  <text x="54" y="186" class="t-ms">MI_03 Output Report 0x76</text>
+  <text x="54" y="210" class="t-m">audio rf 13 1 0  ('S')</text>
+  <rect x="54" y="232" width="220" height="30" rx="8" fill="#181a20"/>
+  <text x="164.0" y="252" text-anchor="middle" class="t-tag" fill="#8f9ceb">100% USB · Zero Drivers</text>
+  <line x1="292" y1="165" x2="320" y2="165" stroke="#8f9ceb" stroke-width="2.4" marker-end="url(#arr)"/>
+  <line x1="320" y1="205" x2="292" y2="205" stroke="#62c6bc" stroke-width="2.4" marker-end="url(#arr-teal)"/>
+  <rect x="324" y="96" width="256" height="186" rx="14" fill="#242942" stroke="#8f9ceb" stroke-width="1.6"/>
+  <text x="342" y="124" class="t-tag" fill="#8f9ceb">HOP 2 · ATSAMG55J19</text>
+  <text x="342" y="148" class="t-h">capscan CLI Hook (120 MHz)</text>
+  <line x1="342" y1="162" x2="562" y2="162" stroke="#303645"/>
+  <text x="342" y="186" class="t-ms">SPI3 Radio Frame 0x7A</text>
+  <text x="342" y="210" class="t-m">Paced CS=PB15 + IRQ Tap</text>
+  <rect x="342" y="232" width="220" height="30" rx="8" fill="#181a20"/>
+  <text x="452.0" y="252" text-anchor="middle" class="t-tag" fill="#8f9ceb">Zero Stock Disruption</text>
+  <line x1="580" y1="165" x2="608" y2="165" stroke="#8f9ceb" stroke-width="2.4" marker-end="url(#arr)"/>
+  <line x1="608" y1="205" x2="580" y2="205" stroke="#62c6bc" stroke-width="2.4" marker-end="url(#arr-teal)"/>
+  <rect x="612" y="96" width="256" height="186" rx="14" fill="#242942" stroke="#8f9ceb" stroke-width="1.6"/>
+  <text x="630" y="124" class="t-tag" fill="#8f9ceb">HOP 3 · nRF52832</text>
+  <text x="630" y="148" class="t-h">nrfscan v9 (64 MHz)</text>
+  <line x1="630" y1="162" x2="850" y2="162" stroke="#303645"/>
+  <text x="630" y="186" class="t-ms">Full-Duplex NRF_UART0</text>
+  <text x="630" y="210" class="t-m">BAUD 0x009F0000 (38.8k)</text>
+  <rect x="630" y="232" width="220" height="30" rx="8" fill="#181a20"/>
+  <text x="740.0" y="252" text-anchor="middle" class="t-tag" fill="#8f9ceb">Atomic STK500 Guard</text>
+  <line x1="868" y1="165" x2="896" y2="165" stroke="#8f9ceb" stroke-width="2.4" marker-end="url(#arr)"/>
+  <line x1="896" y1="205" x2="868" y2="205" stroke="#62c6bc" stroke-width="2.4" marker-end="url(#arr-teal)"/>
+  <rect x="900" y="96" width="256" height="186" rx="14" fill="#1b3334" stroke="#62c6bc" stroke-width="1.6"/>
+  <text x="918" y="124" class="t-tag" fill="#62c6bc">HOP 4 · ATtiny1617</text>
+  <text x="918" y="148" class="t-h">CAP1617v1 @ 0x0800</text>
+  <line x1="918" y1="162" x2="1138" y2="162" stroke="#303645"/>
+  <text x="918" y="186" class="t-ms">15× ADC0/1 CVD + PB2 RC</text>
+  <text x="918" y="210" class="t-m">37B Framed Packet + XOR</text>
+  <rect x="918" y="232" width="220" height="30" rx="8" fill="#181a20"/>
+  <text x="1028.0" y="252" text-anchor="middle" class="t-tag" fill="#62c6bc">10.5 ms Full-Hand Scan</text>
+  <text x="36" y="320" class="t-h">37-Byte Streaming Response Frame (Command 0x53 &apos;S&apos;)</text>
+  <rect x="36" y="334" width="98" height="56" rx="8" fill="#242942" stroke="#8f9ceb" stroke-width="1.3"/>
+  <text x="85.0" y="358" text-anchor="middle" class="t-m" fill="#8f9ceb">0xAA 0x55</text>
+  <text x="85.0" y="378" text-anchor="middle" class="t-ms">Sync (2B)</text>
+  <rect x="140" y="334" width="74" height="56" rx="8" fill="#20232b" stroke="#b4bccb" stroke-width="1.3"/>
+  <text x="177.0" y="358" text-anchor="middle" class="t-m" fill="#b4bccb">seq</text>
+  <text x="177.0" y="378" text-anchor="middle" class="t-ms">1B</text>
+  <rect x="220" y="334" width="74" height="56" rx="8" fill="#20232b" stroke="#b4bccb" stroke-width="1.3"/>
+  <text x="257.0" y="358" text-anchor="middle" class="t-m" fill="#b4bccb">0x10</text>
+  <text x="257.0" y="378" text-anchor="middle" class="t-ms">16 ch</text>
+  <rect x="300" y="334" width="290" height="56" rx="8" fill="#1b3334" stroke="#62c6bc" stroke-width="1.3"/>
+  <text x="445.0" y="358" text-anchor="middle" class="t-m" fill="#62c6bc">CH0..CH8  (ADC0 · 9 × uint16 LE)</text>
+  <text x="445.0" y="378" text-anchor="middle" class="t-ms">PA3..PA7, PB5, PB4, PB1, PB0 (18B)</text>
+  <rect x="596" y="334" width="286" height="56" rx="8" fill="#1b3334" stroke="#62c6bc" stroke-width="1.3"/>
+  <text x="739.0" y="358" text-anchor="middle" class="t-m" fill="#62c6bc">CH9..CH14  (ADC1 · 6 × uint16 LE)</text>
+  <text x="739.0" y="378" text-anchor="middle" class="t-ms">PC0..PC5 PTC Electrodes (12B)</text>
+  <rect x="888" y="334" width="144" height="56" rx="8" fill="#272b36" stroke="#b4bccb" stroke-width="1.3"/>
+  <text x="960.0" y="358" text-anchor="middle" class="t-m" fill="#b4bccb">CH15 (u16)</text>
+  <text x="960.0" y="378" text-anchor="middle" class="t-ms">PB2 RC (2B)</text>
+  <rect x="1038" y="334" width="126" height="56" rx="8" fill="#332b1e" stroke="#e2b262" stroke-width="1.3"/>
+  <text x="1101.0" y="358" text-anchor="middle" class="t-m" fill="#e2b262">XOR CRC</text>
+  <text x="1101.0" y="378" text-anchor="middle" class="t-ms">Verify (1B)</text>
+</svg>

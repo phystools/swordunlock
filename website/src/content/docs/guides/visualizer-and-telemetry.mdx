@@ -1,0 +1,47 @@
+---
+title: Live Visualizer & Telemetry
+description: Zero-dependency 1000 Hz 3D AHRS IMU viewport, Cirque 8x8 raw capacitance heatmap, iCE40HX8K FPGA tap, ATtiny1617 16-ch finger panel, and UDP/OSC bridge
+---
+
+`host/visualizer/sword_visualizer.py` serves an all-in-one real-time hardware lab dashboard at **`http://127.0.0.1:8765`** using **pure Python 3.10+ standard library + native Win32 HID** (zero `pip` packages required!).
+
+```powershell
+python host/visualizer/sword_visualizer.py
+```
+
+---
+
+## Dashboard Panels & Live Streams
+
+| Panel | Transport / Source | Update Rate | What It Shows &amp; Controls |
+|---|---|---:|---|
+| **3D Orientation Viewport &amp; Oscilloscope** | `MI_00` (`0x20`) `MPU-6500` IMU | **`1,000 Hz`** (`±16 G`, `±2000 dps`) | Real-time Mahony AHRS quaternion fusion, 3-axis accelerometer &amp; gyro traces, zero-drop sample counter |
+| **ATtiny1617 16-Ch Finger Capsense** | `MI_03 -> capscan -> nrfscan -> CAP1617v1` | Polled live | All 16 raw handle electrodes (`PA3..7`, `PB5/4/1/0`, `PC0..5`, `PB2 RC`) with baseline zeroing &amp; live delta bars |
+| **Cirque `1CA037` 8&times;8 Heatmap** | `MI_03` `trackpad raw` + `166 Hz` Z | **`~9.3 Hz`** matrix / **`166.7 Hz`** Z | Complete 64-electrode signed mutual-capacitance thumbpad image, multi-touch peak detection, and hover Z plotter |
+| **Lattice `iCE40HX8K` FPGA Direct Tap** | `MI_00` Feature `0x0A` / `0x0B` | On-demand / polled | Clickable `FG1..FG9` GPIO matrix (`FG3` Cirque Reset labeled), 24-ch optical photodiode masks (`0x42..0x47`), `48 MHz` &amp; `0x7F` clocks |
+| **MI_02 64-Byte Live Hex Heatmap** | `MI_02` (`65 B`) HID Input | Real-time | All 5 decoded buttons, trackpad X/Y, live byte-change highlighter, diff logger, and Feature `0x8F` haptics synthesizer |
+| **RGB LED &amp; Li-Po Battery Guard** | `MI_03` (`led` / `PA0,PA1,PA23` + `battery`) | `~1 Hz` | Live RGB color picker (auto-translated across `2018-05-18` &amp; `2018-11-09`!), voltage, SOC %, current, thermistors, and **`4208 mV` Li-Po Guard** badge |
+| **Safe Interactive Debug Shell** | `MI_03` (`0x76`) | Serialized 1-cmd/pkt | Send diagnostic CLI commands safely with automatic blocking of dangerous commands (`wdt`, `flash_reset`, `PA20`, `PA18`, `PB12`) |
+
+---
+
+## Cross-Firmware Translation &amp; External Telemetry Bridge (`UDP` + `OSC`)
+
+`host/swordunlock/sword_fw_bridge.py` automatically detects whether your Pimax Sword is running `2018-05-18`, `2018-06-05`, or `2018-11-09` firmware, normalizes LED/battery/CLI differences behind one canonical API, and broadcasts live `60 Hz` telemetry to external apps (VRChat, custom Unity/Godot/OpenVR bridges, or Python scripts):
+
+- **Canonical UDP JSON:** `127.0.0.1:9001` (quaternion, IMU accel/gyro, all 5 buttons, trackpad X/Y/Z, battery mV/SOC/temp, and `ATtiny1617` 16-ch finger deltas).
+- **OSC 1.0 Stream:** `127.0.0.1:9000` (`/sword/imu`, `/sword/buttons`, `/sword/trackpad`, `/sword/capsense`, `/sword/battery`).
+
+---
+
+## Live `MI_02` Input Map Reference
+
+| Input | `MI_02` Byte / Bit (0-indexed) | Values |
+|---|---|---|
+| Trigger | `u32[8..11]` bit `0` (`0x00000001`) + `u8[12]` | `0x00` / `0xFF` |
+| Grip / Side | `u32[8..11]` bit `2` (`0x00000004`) | `0` / `1` |
+| Menu | `u32[8..11]` bit `12` (`0x00001000`) | `0` / `1` |
+| System | `u32[8..11]` bit `13` (`0x00002000`) | `0` / `1` |
+| Trackpad Click | `u32[8..11]` bit `18` (`0x00040000`) | `0` / `1` |
+| Trackpad Touch | `u32[8..11]` bit `20` (`0x00100000`) | `0` / `1` + `i16[20..21]` X, `i16[22..23]` Y |
+| Haptics Trigger | `SetFeature(MI_02, [0x00, 0x8F, 0x07, 0x00, on_us:H, off_us:H, count:H])` | Hardware LRA buzz |

@@ -1,0 +1,40 @@
+# Python & build caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+dist/
+build/
+.pytest_cache/
+
+# Astro Starlight build outputs
+website/node_modules/
+website/dist/
+website/.astro/
+
+# Unverified local one-click installer staging & local backups (DO NOT COMMIT until verified!)
+_staging_unverified_installer/
+backups/
+launch_visualizer.bat
+
+# Proprietary third-party binaries, firmware dumps, and personal calibration files
+# (Never commit Valve/Pimax binaries or device-specific serial/calibration data)
+*.fw
+*.exe
+*.dll
+*.zlib
+*.elf
+*.o
+*.asc
+*.rpt
+*watchmanv3_*.bin
+*attiny1617_factory*.bin
+*attiny1617_captured*.bin
+*attiny1617_boot*.bin
+*attiny1617_0000_15ff*.bin
+*attiny1617_io_fuses*.bin
+*attiny1617_sigrow*.bin
+*_disasm.txt
+sword_config*.json
+sword_lhc*.json
+*.log

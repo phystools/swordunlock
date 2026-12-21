@@ -1,0 +1,1104 @@
+"""Live 1000 Hz Pimax Sword Visualizer & USB Reverse-Engineering Lab Server.
+Connects directly to Pimax Sword (VID=28DE PID=2300, Debug Config 4 HIDs):
+  - MI_00 (0x20): 1000 Hz +/-16G IMU stream -> real-time Mahony AHRS quaternion fusion + oscilloscope
+  - MI_02 (65B):  All 5 mapped buttons + trackpad X/Y + full 64-byte live hex diff heatmap + Feature 0x8F haptics
+  - MI_03 (0x76): Safe serialized Debug CLI -> RGB LED control, battery fuel gauge, optional 166 Hz raw Trackpad Z
+                  stream, optional read-only unassigned GPIO live monitor, and safe shell commands.
+Zero external dependencies (Python 3.12 stdlib + Windows HID). Serves http://127.0.0.1:8765.
+"""
+
+from __future__ import annotations
+
+import collections
+import ctypes
+import ctypes.wintypes as wt
+import json
+import math
+import re
+import struct
+import threading
+import time
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import sys
+from pathlib import Path
+_PKG_DIR = Path(__file__).resolve().parents[1] / 'swordunlock'
+if str(_PKG_DIR) not in sys.path:
+    sys.path.insert(0, str(_PKG_DIR))
+from probe_sword import (
+    INVALID_HANDLE_VALUE,
+    OVERLAPPED,
+    enum_hid_paths,
+    get_feature,
+    kernel32,
+    open_hid,
+)
+from dump_full_sword import set_feature
+from talk_debug_shell import decode_pkts, open_rw, read_packets, write_report
+from sword_fw_bridge import SwordFirmwareBridge, TelemetryBridgeBroadcaster, send_cli_chunked
+
+BASE_DIR = Path(__file__).resolve().parent
+HTML_PATH = BASE_DIR / "sword_visualizer.html"
+PORT = 8765
+
+# Unassigned / interesting ATSAMG55J19 pins to watch read-only
+WATCH_PINS = [
+    "PA9", "PA10", "PA18", "PA25", "PA26",
+    "PA7", "PA8", "PA16", "PA24", "PA29", "PA30",
+    "PB0", "PB1", "PB8", "PB9", "PB15",
+]
+
+# Blocked dangerous commands for the interactive safe shell
+BLOCKED_CMD_PREFIXES = (
+    "wdt", "flash_reset", "user_flash", "shutdown", "set_gpio_level pa20", "set_gpio_mode pa20",
+    "set_gpio_level pa21", "set_gpio_mode pa21", "set_gpio_level pa22", "set_gpio_mode pa22",
+    "set_gpio_level pb12", "set_gpio_mode pb12", "set_gpio_level pb4", "set_gpio_level pb5",
+    "set_gpio_level pb6", "set_gpio_level pb7", "set_gpio_mode pa5", "set_gpio_mode pa6",
+)
+
+
+def load_imu_cal() -> dict[str, Any]:
+    try:
+        cfg = json.loads((BASE_DIR / "sword_config.json").read_text(encoding="utf-8"))
+        imu = cfg.get("imu", {})
+        return {
+            "acc_bias": imu.get("acc_bias", [0.0, 0.0, 0.0]),
+            "acc_scale": imu.get("acc_scale", [1.0, 1.0, 1.0]),
+            "gyro_bias": imu.get("gyro_bias", [0.0, 0.0, 0.0]),
+        }
+    except Exception:
+        return {"acc_bias": [0.0, 0.0, 0.0], "acc_scale": [1.0, 1.0, 1.0], "gyro_bias": [0.0, 0.0, 0.0]}
+
+
+class MahonyAHRS:
+    """Lightweight 1000 Hz 6-DOF Mahony quaternion filter (accel + gyro)."""
+
+    def __init__(self, kp: float = 1.6, ki: float = 0.02) -> None:
+        self.kp = kp
+        self.ki = ki
+        self.q = [1.0, 0.0, 0.0, 0.0]  # w, x, y, z
+        self.e_int = [0.0, 0.0, 0.0]
+        self.yaw_offset = 0.0
+
+    def update(self, gx: float, gy: float, gz: float, ax: float, ay: float, az: float, dt: float) -> None:
+        if dt <= 0.0 or dt > 0.1:
+            dt = 0.001
+        qw, qx, qy, qz = self.q
+        norm = math.sqrt(ax * ax + ay * ay + az * az)
+        if 0.25 < norm < 4.0:
+            inv = 1.0 / norm
+            ax *= inv
+            ay *= inv
+            az *= inv
+            # Estimated direction of gravity in sensor frame
+            vx = 2.0 * (qx * qz - qw * qy)
+            vy = 2.0 * (qw * qx + qy * qz)
+            vz = qw * qw - qx * qx - qy * qy + qz * qz
+            ex = ay * vz - az * vy
+            ey = az * vx - ax * vz
+            ez = ax * vy - ay * vx
+            if self.ki > 0.0:
+                self.e_int[0] += ex * self.ki * dt
+                self.e_int[1] += ey * self.ki * dt
+                self.e_int[2] += ez * self.ki * dt
+                gx += self.e_int[0]
+                gy += self.e_int[1]
+                gz += self.e_int[2]
+            gx += self.kp * ex
+            gy += self.kp * ey
+            gz += self.kp * ez
+
+        half_dt = 0.5 * dt
+        dw = (-qx * gx - qy * gy - qz * gz) * half_dt
+        dx = (qw * gx + qy * gz - qz * gy) * half_dt
+        dy = (qw * gy - qx * gz + qz * gx) * half_dt
+        dz = (qw * gz + qx * gy - qy * gx) * half_dt
+        qw += dw
+        qx += dx
+        qy += dy
+        qz += dz
+        qnorm = math.sqrt(qw * qw + qx * qx + qy * qy + qz * qz)
+        if qnorm > 0.0:
+            invq = 1.0 / qnorm
+            self.q = [qw * invq, qx * invq, qy * invq, qz * invq]
+
+    def euler_deg(self) -> tuple[float, float, float]:
+        w, x, y, z = self.q
+        roll = math.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
+        sinp = max(-1.0, min(1.0, 2.0 * (w * y - z * x)))
+        pitch = math.asin(sinp)
+        yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)) - self.yaw_offset
+        return (math.degrees(roll), math.degrees(pitch), ((math.degrees(yaw) + 180.0) % 360.0) - 180.0)
+
+    def zero_yaw(self) -> None:
+        w, x, y, z = self.q
+        self.yaw_offset = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+
+
+class SwordLiveState:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.mi03_lock = threading.Lock()
+        self.cal = load_imu_cal()
+        self.ahrs = MahonyAHRS()
+        self.stop_ev = threading.Event()
+
+        # Connection
+        self.connected = False
+        self.hid_count = 0
+        self.paths: list[str] = []
+        self.h0_feat: int = INVALID_HANDLE_VALUE
+        self.h2_feat: int = INVALID_HANDLE_VALUE
+        self.h3: int = INVALID_HANDLE_VALUE
+        self.fpga_lock = threading.Lock()
+
+        # IMU telemetry (1000 Hz, +/-16 G, +/-2000 dps)
+        self.acc_g = [0.0, 0.0, 1.0]
+        self.gyr_dps = [0.0, 0.0, 0.0]
+        self.acc_mag = 1.0
+        self.peak_g = 1.0
+        self.peak_dps = 0.0
+        self.imu_hz = 0.0
+        self.imu_total = 0
+        self.imu_drops = 0
+        self.wave = collections.deque(maxlen=120)  # ~120 decimated points for live scope
+
+        # MI_02 controller state
+        self.btn_mask = 0
+        self.trig_byte = 0
+        self.pad_x = 0
+        self.pad_y = 0
+        self.mi02_count = 0
+        self.mi02_last = bytearray(64)
+        self.mi02_prev_by_type: dict[int, bytes] = {}
+        self.mi02_ever_nz = [0] * 64  # count of times each byte 0..63 was non-zero
+        self.mi02_hidden_hits: list[str] = []  # any non-zero in bytes 24..63!
+        self.mi02_diff_log = collections.deque(maxlen=25)
+        self.mi02_log_path = BASE_DIR / "mi02_live_diff.log"
+        self.mi02_log_path.write_text("# Live MI_02 byte-diff log\n", encoding="utf-8")
+
+        # Trackpad raw Z & 8x8 Cirque 1CA037 Rushmore 2D Matrix (optional MI_03 streams)
+        self.tp_stream_enabled = False
+        self.tp_matrix_enabled = False
+        self.tp_z = 0
+        self.tp_touch_raw = 0
+        self.tp_z_hist = collections.deque(maxlen=120)
+        self.tp_lines = 0
+        self.tp_matrix = [0] * 64
+        self.tp_matrix_frames = 0
+        self.tp_matrix_sum = 0
+        self.tp_matrix_max = 0
+        self.tp_matrix_peaks = 0
+
+        # GPIO watcher (optional MI_03 read-only poll, strict regex + raw log)
+        self.gpio_watch_enabled = False
+        self.gpios: dict[str, int] = {}
+        self.gpio_changes: dict[str, int] = {}
+        self.gpio_events: collections.deque = collections.deque(maxlen=8)
+        self.gpio_log_path = BASE_DIR / "gpio_watch_raw.log"
+
+        # Live iCE40HX8K FPGA tap (MI_00 Feature 0x0A/0x0B — zero MI_03 contention!)
+        self.fpga_poll_enabled = False
+        self.fpga: dict[str, Any] = {
+            "ver": 0,
+            "proto": 0,
+            "caps": 0,
+            "dir": 0,
+            "in": 0,
+            "out": 0,
+            "r7f": 0,
+            "clk48": 0,
+            "pd": [0, 0, 0, 0, 0, 0],
+            "fg_changes": [0] * 10,
+            "polls": 0,
+        }
+        self._fpga_prev_in: int | None = None
+
+        # Live ATtiny1617 16-ch Capacitive Finger Tracking (via nRF52832 P0.23/P0.24 UART0 bridge!)
+        self.attiny_cap_enabled = False
+        self.attiny_cap_raw: list[int] = [0] * 16
+        self.attiny_cap_base: list[float] = [0.0] * 16
+        self.attiny_cap_frames = 0
+        self.attiny_cap_status = "Idle (toggle ON once CAP1617v1 is flashed)"
+        self._attiny_tx_primed = False
+
+        # Battery / status + Cross-Firmware Translation Bridge
+        self.bridge = SwordFirmwareBridge()
+        self.broadcaster = TelemetryBridgeBroadcaster(udp_port=9001, osc_port=9000)
+        self.battery: dict[str, Any] = {
+            "voltage_mv": 0,
+            "charge_state": 0,
+            "temp_c": 0,
+            "ext_temp_c": None,
+            "remaining_ma": 0,
+            "current_ma": 0,
+            "charger_state": "unknown",
+            "in_termination": None,
+            "pm_level": "?",
+        }
+        self.led_hex = "00ff00"
+        self.last_log = "Initializing..."
+
+    def start(self) -> None:
+        self.paths = enum_hid_paths(0x28DE, 0x2300)
+        self.hid_count = len(self.paths)
+        if self.hid_count < 4:
+            self.last_log = f"Expected 4 HIDs (Debug Config), found {self.hid_count}"
+            return
+        self.connected = True
+        self.h0_feat = open_hid(self.paths[0], overlapped=False)
+        self.h2_feat = open_hid(self.paths[2], overlapped=False)
+        self.h3 = open_rw(self.paths[3])
+        with self.mi03_lock:
+            read_packets(self.h3, 0.05)
+            write_report(self.h3, bytes([0x76, 1]) + b"\r")
+            time.sleep(0.15)
+            read_packets(self.h3, 0.1)
+            raw_p0 = b"power set 0\r"
+            write_report(self.h3, bytes([0x76, len(raw_p0)]) + raw_p0)
+            time.sleep(0.4)
+            read_packets(self.h3, 0.15)
+            prof = self.bridge.detect(self.h3)
+            # Restore physical green LED (uses PA0/PA1/PA23 GPIO bridge on 2018-11-09!)
+            self.bridge.set_led_rgb(self.h3, self.led_hex)
+        self.refresh_battery()
+        self.refresh_fpga(once_static=True)
+        self.last_log = (
+            f"Connected to {prof.serial} | FW {prof.app_date[:10]} ({prof.app_ver_hex}) | "
+            f"HWID {prof.hwid} ({prof.board_name}) | Bridge Active"
+        )
+
+        threading.Thread(target=self._imu_loop, daemon=True, name="imu-1000hz").start()
+        threading.Thread(target=self._mi02_loop, daemon=True, name="mi02-ctrl").start()
+        threading.Thread(target=self._mi03_bg_loop, daemon=True, name="mi03-bg").start()
+        threading.Thread(target=self._fpga_loop, daemon=True, name="fpga-tap").start()
+        threading.Thread(target=self._bridge_tx_loop, daemon=True, name="bridge-tx").start()
+
+    def stop(self) -> None:
+        self.stop_ev.set()
+        self.broadcaster.close()
+        time.sleep(0.15)
+        with self.mi03_lock:
+            if self.tp_stream_enabled and self.h3 != INVALID_HANDLE_VALUE:
+                try:
+                    send_cli_chunked(self.h3, "trackpad", 0.2)
+                except Exception:
+                    pass
+                self.tp_stream_enabled = False
+            if self.tp_matrix_enabled and self.h3 != INVALID_HANDLE_VALUE:
+                try:
+                    write_report(self.h3, bytes([0x76, 13]) + b"trackpad raw\r")
+                    time.sleep(0.15)
+                except Exception:
+                    pass
+                self.tp_matrix_enabled = False
+            if self.h3 != INVALID_HANDLE_VALUE:
+                kernel32.CloseHandle(self.h3)
+                self.h3 = INVALID_HANDLE_VALUE
+        if self.h0_feat != INVALID_HANDLE_VALUE:
+            kernel32.CloseHandle(self.h0_feat)
+            self.h0_feat = INVALID_HANDLE_VALUE
+        if self.h2_feat != INVALID_HANDLE_VALUE:
+            kernel32.CloseHandle(self.h2_feat)
+            self.h2_feat = INVALID_HANDLE_VALUE
+
+    def _imu_loop(self) -> None:
+        h0 = open_rw(self.paths[0])
+        if h0 == INVALID_HANDLE_VALUE:
+            return
+        ev = kernel32.CreateEventW(None, True, False, None)
+        last_seq: int | None = None
+        last_ts: int | None = None
+        rate_t0 = time.perf_counter()
+        rate_cnt = 0
+        decim = 0
+        acc_scale_lsb = 1.0 / 2048.0  # +/-16 G (AccelRangeMode:3)
+        gyr_scale_lsb = 2000.0 / 32768.0  # +/-2000 dps (GyroRangeMode:3)
+        ab = self.cal["acc_bias"]
+        asc = self.cal["acc_scale"]
+        gb = self.cal["gyro_bias"]
+        try:
+            while not self.stop_ev.is_set():
+                buf = (ctypes.c_ubyte * 64)()
+                ov = OVERLAPPED()
+                ov.hEvent = ev
+                kernel32.ResetEvent(ev)
+                got = wt.DWORD(0)
+                ok = kernel32.ReadFile(h0, buf, 64, ctypes.byref(got), ctypes.byref(ov))
+                err = kernel32.GetLastError()
+                if not ok and err == 997:
+                    w = kernel32.WaitForSingleObject(ev, 200)
+                    if w == 0:
+                        ok = bool(kernel32.GetOverlappedResult(h0, ctypes.byref(ov), ctypes.byref(got), False))
+                    else:
+                        kernel32.CancelIoEx(h0, ctypes.byref(ov))
+                        kernel32.GetOverlappedResult(h0, ctypes.byref(ov), ctypes.byref(got), True)
+                        continue
+                if not ok or got.value < 52 or buf[0] != 0x20:
+                    continue
+                pkt = bytes(buf[:52])
+                # 3 slots at +1, +18, +35 (each 17B: <hhhhhhIB)
+                slots = []
+                for s in range(3):
+                    off = 1 + s * 17
+                    ax, ay, az, gx, gy, gz, ts, seq = struct.unpack_from("<hhhhhhIB", pkt, off)
+                    slots.append((seq, ts, ax, ay, az, gx, gy, gz))
+                # Pick newest sample(s) relative to last_seq
+                if last_seq is None:
+                    # Pick slot with highest timestamp (handling 32-bit wrap via pairwise diff)
+                    best = max(slots, key=lambda x: x[1])
+                    new_samples = [best]
+                else:
+                    # Find any slot with forward sequence delta 1..8
+                    fwd = []
+                    for item in slots:
+                        dseq = (item[0] - last_seq) & 0xFF
+                        if 1 <= dseq <= 8:
+                            fwd.append((dseq, item))
+                    fwd.sort(key=lambda x: x[0])
+                    new_samples = [x[1] for x in fwd]
+
+                for seq, ts, ax_r, ay_r, az_r, gx_r, gy_r, gz_r in new_samples:
+                    if last_seq is not None:
+                        dseq = (seq - last_seq) & 0xFF
+                        if dseq > 1:
+                            with self.lock:
+                                self.imu_drops += dseq - 1
+                    dt = 0.001
+                    if last_ts is not None:
+                        dts = (ts - last_ts) & 0xFFFFFFFF
+                        if 1000 < dts < 4_800_000:
+                            dt = dts / 48_000_000.0
+                    last_seq = seq
+                    last_ts = ts
+
+                    # Convert to physical G & deg/s (and apply factory calibration)
+                    ax = (ax_r * acc_scale_lsb) * asc[0] - ab[0] / 9.80665
+                    ay = (ay_r * acc_scale_lsb) * asc[1] - ab[1] / 9.80665
+                    az = (az_r * acc_scale_lsb) * asc[2] - ab[2] / 9.80665
+                    gx_d = gx_r * gyr_scale_lsb - math.degrees(gb[0])
+                    gy_d = gy_r * gyr_scale_lsb - math.degrees(gb[1])
+                    gz_d = gz_r * gyr_scale_lsb - math.degrees(gb[2])
+
+                    self.ahrs.update(
+                        math.radians(gx_d), math.radians(gy_d), math.radians(gz_d),
+                        ax, ay, az, dt,
+                    )
+                    amag = math.sqrt(ax * ax + ay * ay + az * az)
+                    gmag = math.sqrt(gx_d * gx_d + gy_d * gy_d + gz_d * gz_d)
+
+                    rate_cnt += 1
+                    decim += 1
+                    now = time.perf_counter()
+                    with self.lock:
+                        self.acc_g = [ax, ay, az]
+                        self.gyr_dps = [gx_d, gy_d, gz_d]
+                        self.acc_mag = amag
+                        if amag > self.peak_g:
+                            self.peak_g = amag
+                        if gmag > self.peak_dps:
+                            self.peak_dps = gmag
+                        self.imu_total += 1
+                        if decim >= 16:  # ~62 Hz waveform feed
+                            decim = 0
+                            self.wave.append([
+                                round(ax, 3), round(ay, 3), round(az, 3),
+                                round(gx_d, 1), round(gy_d, 1), round(gz_d, 1),
+                            ])
+                        if now - rate_t0 >= 0.5:
+                            self.imu_hz = rate_cnt / (now - rate_t0)
+                            rate_t0 = now
+                            rate_cnt = 0
+        finally:
+            kernel32.CloseHandle(ev)
+            kernel32.CloseHandle(h0)
+
+    def _mi02_loop(self) -> None:
+        h2 = open_hid(self.paths[2], overlapped=True)
+        if h2 == INVALID_HANDLE_VALUE:
+            return
+        ev = kernel32.CreateEventW(None, True, False, None)
+        try:
+            while not self.stop_ev.is_set():
+                buf = (ctypes.c_ubyte * 65)()
+                ov = OVERLAPPED()
+                ov.hEvent = ev
+                kernel32.ResetEvent(ev)
+                got = wt.DWORD(0)
+                ok = kernel32.ReadFile(h2, buf, 65, ctypes.byref(got), ctypes.byref(ov))
+                err = kernel32.GetLastError()
+                if not ok and err == 997:
+                    w = kernel32.WaitForSingleObject(ev, 150)
+                    if w == 0:
+                        ok = bool(kernel32.GetOverlappedResult(h2, ctypes.byref(ov), ctypes.byref(got), False))
+                    else:
+                        kernel32.CancelIoEx(h2, ctypes.byref(ov))
+                        kernel32.GetOverlappedResult(h2, ctypes.byref(ov), ctypes.byref(got), True)
+                        continue
+                if not ok or got.value < 25:
+                    continue
+                p = bytes(buf[1:65])
+                ptype = p[2]
+                ts_s = time.strftime("%H:%M:%S")
+                log_entry = None
+                with self.lock:
+                    self.mi02_count += 1
+                    self.mi02_last[:] = p
+                    for i, b in enumerate(p):
+                        if b != 0:
+                            self.mi02_ever_nz[i] += 1
+                    prev_p = self.mi02_prev_by_type.get(ptype)
+                    if prev_p is None:
+                        nz = [(i, f"{b:02x}") for i, b in enumerate(p) if b != 0]
+                        log_entry = f"{ts_s} [type=0x{ptype:02x} INIT] nz={nz}"
+                    else:
+                        # Ignore sequence/counter byte 4 on 0x04 battery heartbeats unless other bytes change
+                        diffs = [
+                            f"b[{i}]:{prev_p[i]:02x}->{p[i]:02x}"
+                            for i in range(64)
+                            if p[i] != prev_p[i] and not (ptype == 0x04 and i == 4)
+                        ]
+                        if diffs:
+                            log_entry = f"{ts_s} [type=0x{ptype:02x}] " + " ".join(diffs[:12])
+                    self.mi02_prev_by_type[ptype] = p
+                    if log_entry:
+                        self.mi02_diff_log.append(log_entry)
+                        try:
+                            with self.mi02_log_path.open("a", encoding="utf-8") as fp:
+                                fp.write(log_entry + f" | raw={p[:32].hex()}\n")
+                        except Exception:
+                            pass
+                    if ptype == 0x01:
+                        self.btn_mask = struct.unpack_from("<I", p, 8)[0]
+                        self.trig_byte = p[12]
+                        self.pad_x, self.pad_y = struct.unpack_from("<hh", p, 20)
+                        # Check bytes 24..63 for any unexpected hidden sensor payload!
+                        nz_hi = [(i, p[i]) for i in range(24, 64) if p[i] != 0]
+                        if nz_hi:
+                            msg = f"HIDDEN MI_02 BYTES: {nz_hi}"
+                            if len(self.mi02_hidden_hits) < 30:
+                                self.mi02_hidden_hits.append(msg)
+                    elif ptype == 0x04 and len(p) >= 15:
+                        mv = struct.unpack_from("<H", p, 12)[0]
+                        if 2500 < mv < 4500:
+                            self.battery["voltage_mv"] = mv
+                        self.battery["charge_state"] = p[14] & 0x7F
+        finally:
+            kernel32.CloseHandle(ev)
+            kernel32.CloseHandle(h2)
+
+    def _mi03_bg_loop(self) -> None:
+        buf_txt = ""
+        mat_buf = ""
+        last_gpio_poll = 0.0
+        while not self.stop_ev.is_set():
+            if self.tp_matrix_enabled:
+                with self.mi03_lock:
+                    pkts = read_packets(self.h3, 0.04)
+                if pkts:
+                    mat_buf += decode_pkts(pkts)
+                    # Strip Watchman timestamps and extract complete 64-cell 'Trackpad Raw Matrix:' frames
+                    if mat_buf.count("Trackpad Raw Matrix:") >= 2:
+                        parts = mat_buf.split("Trackpad Raw Matrix:")
+                        mat_buf = "Trackpad Raw Matrix:" + parts[-1]
+                        for frame_raw in parts[1:-1]:
+                            clean = re.sub(r"\d+:\d\d:\d\d\.\d{3}\s*", " ", frame_raw)
+                            nums = [int(x) for x in re.findall(r"-?\d+", clean)]
+                            if len(nums) >= 64:
+                                grid = nums[:64]
+                                peaks = 0
+                                for r in range(8):
+                                    for c in range(8):
+                                        v = grid[r * 8 + c]
+                                        if v >= 120:
+                                            is_pk = True
+                                            for dr in (-1, 0, 1):
+                                                for dc in (-1, 0, 1):
+                                                    if dr == 0 and dc == 0:
+                                                        continue
+                                                    nr, nc = r + dr, c + dc
+                                                    if 0 <= nr < 8 and 0 <= nc < 8 and grid[nr * 8 + nc] > v:
+                                                        is_pk = False
+                                                        break
+                                                if not is_pk:
+                                                    break
+                                            if is_pk:
+                                                peaks += 1
+                                with self.lock:
+                                    self.tp_matrix = grid
+                                    self.tp_matrix_frames += 1
+                                    self.tp_matrix_sum = sum(grid)
+                                    self.tp_matrix_max = max(grid)
+                                    self.tp_matrix_peaks = peaks
+                    elif len(mat_buf) > 8192:
+                        mat_buf = mat_buf[-2048:]
+                continue
+
+            if self.tp_stream_enabled:
+                with self.mi03_lock:
+                    pkts = read_packets(self.h3, 0.04)
+                if pkts:
+                    buf_txt += decode_pkts(pkts)
+                    while "\n" in buf_txt:
+                        line, buf_txt = buf_txt.split("\n", 1)
+                        if "Trackpad:" in line:
+                            m = re.search(r"Trackpad:\s*(-?\d+),\s*(-?\d+)\s+(-?\d+)\s+\((\d+)\)", line)
+                            if m:
+                                x, y, z, tch = map(int, m.groups())
+                                with self.lock:
+                                    self.tp_z = z
+                                    self.tp_touch_raw = tch
+                                    self.tp_lines += 1
+                                    self.tp_z_hist.append(z)
+                continue
+
+            if self.gpio_watch_enabled and (time.perf_counter() - last_gpio_poll) > 0.25:
+                last_gpio_poll = time.perf_counter()
+                snap: dict[str, int] = {}
+                with self.mi03_lock:
+                    for pin in WATCH_PINS:
+                        if self.stop_ev.is_set() or not self.gpio_watch_enabled:
+                            break
+                        val = self.bridge.read_gpio(self.h3, pin)
+                        if val is not None:
+                            snap[pin] = val
+                        time.sleep(0.008)
+                with self.lock:
+                    for pin, val in snap.items():
+                        prev = self.gpios.get(pin)
+                        if prev is not None and prev >= 0 and val >= 0 and prev != val:
+                            self.gpio_changes[pin] = self.gpio_changes.get(pin, 0) + 1
+                            ts_s = time.strftime("%H:%M:%S")
+                            ev_str = f"{ts_s} {pin}: {prev}->{val}"
+                            self.gpio_events.append(ev_str)
+                            try:
+                                with self.gpio_log_path.open("a", encoding="utf-8") as fp:
+                                    fp.write(ev_str + "\n")
+                            except Exception:
+                                pass
+                        self.gpios[pin] = val
+                continue
+
+            if self.attiny_cap_enabled:
+                frame = self._poll_attiny_cap_once()
+                if frame is not None:
+                    seq, vals = frame
+                    with self.lock:
+                        self.attiny_cap_raw = vals
+                        if self.attiny_cap_frames == 0 or all(b == 0.0 for b in self.attiny_cap_base):
+                            self.attiny_cap_base = [float(v) for v in vals]
+                        self.attiny_cap_frames += 1
+                        self.attiny_cap_status = f"LIVE CAP1617v1 · seq={seq} · frames={self.attiny_cap_frames}"
+                else:
+                    time.sleep(0.15)
+                continue
+
+            time.sleep(0.05)
+
+    def _attiny_rf_cmd(self, cmd: str, wait: float = 0.09) -> str:
+        read_packets(self.h3, 0.008)
+        raw = (cmd + "\r").encode("ascii")
+        write_report(self.h3, bytes([0x76, len(raw)]) + raw)
+        time.sleep(wait)
+        return decode_pkts(read_packets(self.h3, 0.09))
+
+    def _attiny_rf_xfer(self, sub: int, a1: int, a2: int, extra: float = 0.03) -> bytes | None:
+        self._attiny_rf_cmd(f"audio rf {sub} {a1} {a2}", 0.08 + extra)
+        for _ in range(2):
+            out = self._attiny_rf_cmd("audio rf 15 0 0", 0.10)
+            m1 = re.search(r"rx\[0\.\.31\]:((?:\s+[0-9a-f]{2})+)", out)
+            m2 = re.search(r"rx\[32\.\.63\]:((?:\s+[0-9a-f]{2})+)", out)
+            if m1 and m2:
+                raw = bytes.fromhex((m1.group(1) + m2.group(1)).replace(" ", ""))
+                idx = raw.find(b"\xca\xfe")
+                if idx != -1 and idx + 48 <= len(raw):
+                    b = raw[idx : idx + 48]
+                    if b[2] == sub:
+                        return b
+        return None
+
+    def _poll_attiny_cap_once(self) -> tuple[int, list[int]] | None:
+        with self.mi03_lock:
+            if not self._attiny_tx_primed:
+                b0 = self._attiny_rf_xfer(12, 0, ord("S"), 0.0)
+                if not (b0 and b0[5] == 0xAA):
+                    with self.lock:
+                        self.attiny_cap_status = "Waiting for nrfscan bridge (audio rf 12)"
+                    return None
+                self._attiny_tx_primed = True
+            b = self._attiny_rf_xfer(13, 1, 0, 0.04)
+        if not b:
+            return None
+        rx = b[8 : 8 + min(b[5], 40)]
+        if len(rx) == 37 and rx[0] == 0xAA and rx[1] == 0x55 and rx[3] == 16:
+            crc = 0
+            for v in rx[:-1]:
+                crc ^= v
+            if crc == rx[-1]:
+                return rx[2], list(struct.unpack_from("<16H", rx, 4))
+        with self.lock:
+            self.attiny_cap_status = f"No CAP1617v1 frame (rx={len(rx)}B) — run flash_and_run_capsense.py after battery cycle"
+        self._attiny_tx_primed = False
+        return None
+
+    def set_attiny_cap(self, enabled: bool) -> bool:
+        if enabled:
+            if self.tp_stream_enabled:
+                self.set_trackpad_stream(False)
+            if self.tp_matrix_enabled:
+                self.set_trackpad_matrix(False)
+            self.gpio_watch_enabled = False
+            self._attiny_tx_primed = False
+        self.attiny_cap_enabled = bool(enabled)
+        if not self.attiny_cap_enabled:
+            with self.lock:
+                self.attiny_cap_status = "Idle (OFF)"
+        return self.attiny_cap_enabled
+
+    def _fpga_rd(self, reg: int) -> int | None:
+        if self.h0_feat == INVALID_HANDLE_VALUE:
+            return None
+        if not set_feature(self.h0_feat, bytes([0x0B, reg & 0x7F, 0x00, 0x00]), 64):
+            return None
+        time.sleep(0.003)
+        for rid in (0x0B, 0x0B, 0x01):
+            r = get_feature(self.h0_feat, rid, 64)
+            if r and len(r) >= 4 and r[0] == 0x0B and r[1] == (reg & 0x7F):
+                return struct.unpack_from("<H", r, 2)[0]
+            time.sleep(0.003)
+        return None
+
+    def _fpga_wr(self, reg: int, val16: int) -> bool:
+        if self.h0_feat == INVALID_HANDLE_VALUE:
+            return False
+        ok = bool(set_feature(self.h0_feat, struct.pack("<BBH", 0x0A, reg & 0x7F, val16 & 0xFFFF), 64))
+        time.sleep(0.004)
+        return ok
+
+    def refresh_fpga(self, once_static: bool = False) -> dict[str, Any]:
+        with self.fpga_lock:
+            snap = dict(self.fpga)
+            if once_static:
+                v = self._fpga_rd(0x10)
+                if v is not None:
+                    snap["ver"] = v
+                p = self._fpga_rd(0x11)
+                if p is not None:
+                    snap["proto"] = p
+                c = self._fpga_rd(0x12)
+                if c is not None:
+                    snap["caps"] = c
+            d = self._fpga_rd(0x33)
+            i = self._fpga_rd(0x34)
+            o = self._fpga_rd(0x35)
+            r7f = self._fpga_rd(0x7F)
+            c_hi = self._fpga_rd(0x00)
+            c_lo = self._fpga_rd(0x01)
+            pd = [self._fpga_rd(r) or 0 for r in range(0x42, 0x48)]
+            if d is not None:
+                snap["dir"] = d
+            if i is not None:
+                if self._fpga_prev_in is not None:
+                    diff = (self._fpga_prev_in ^ i) & 0x03FF
+                    if diff:
+                        ch = list(snap.get("fg_changes", [0] * 10))
+                        for b in range(10):
+                            if diff & (1 << b):
+                                ch[b] += 1
+                        snap["fg_changes"] = ch
+                self._fpga_prev_in = i
+                snap["in"] = i
+            if o is not None:
+                snap["out"] = o
+            if r7f is not None:
+                snap["r7f"] = r7f
+            if c_hi is not None and c_lo is not None:
+                snap["clk48"] = (c_hi << 16) | c_lo
+            snap["pd"] = pd
+            snap["polls"] = snap.get("polls", 0) + 1
+        with self.lock:
+            self.fpga = snap
+        return snap
+
+    def toggle_fpga_gpio(self, bit: int) -> dict[str, Any]:
+        """Safely toggle an FPGA GPIO (FG1..FG9 only; FG0 is LED) as output HIGH/LOW or input."""
+        if not (1 <= bit <= 9):
+            return self.fpga
+        mask = 1 << bit
+        with self.fpga_lock:
+            d = self._fpga_rd(0x33)
+            o = self._fpga_rd(0x35)
+            if d is None or o is None:
+                return self.fpga
+            # Cycle: if currently input -> drive LOW; if out LOW -> drive HIGH; if out HIGH -> input (pull-up)
+            if not (d & mask):
+                self._fpga_wr(0x35, o & ~mask)
+                self._fpga_wr(0x33, d | mask)
+            elif not (o & mask):
+                self._fpga_wr(0x35, o | mask)
+            else:
+                self._fpga_wr(0x35, o & ~mask)
+                self._fpga_wr(0x33, d & ~mask)
+        return self.refresh_fpga()
+
+    def _fpga_loop(self) -> None:
+        while not self.stop_ev.is_set():
+            if self.fpga_poll_enabled:
+                try:
+                    self.refresh_fpga()
+                except Exception:
+                    pass
+                time.sleep(0.18)
+            else:
+                time.sleep(0.1)
+
+    def _bridge_tx_loop(self) -> None:
+        while not self.stop_ev.is_set():
+            if self.broadcaster.enabled or self.broadcaster.osc_enabled:
+                try:
+                    self.broadcaster.send_snapshot(self.snapshot())
+                except Exception:
+                    pass
+                time.sleep(0.016)  # ~60 Hz UDP/OSC telemetry stream
+            else:
+                time.sleep(0.1)
+
+    def set_led(self, hex_rgb: str) -> str:
+        clean = re.sub(r"[^0-9a-fA-F]", "", hex_rgb)[:6].zfill(6).lower()
+        with self.mi03_lock:
+            r = self.bridge.set_led_rgb(self.h3, clean)
+        with self.lock:
+            self.led_hex = clean
+            self.last_log = f"LED -> #{clean} ({r})" if r else f"LED -> #{clean}"
+        return r
+
+    def trigger_haptics(self, on_us: int, off_us: int, count: int) -> bool:
+        on_us = max(50, min(5000, int(on_us)))
+        off_us = max(50, min(5000, int(off_us)))
+        count = max(1, min(200, int(count)))
+        if self.h2_feat == INVALID_HANDLE_VALUE:
+            return False
+        pkt = struct.pack("<BBBBHHH", 0x00, 0x8F, 0x07, 0x00, on_us, off_us, count)
+        ok = bool(set_feature(self.h2_feat, pkt))
+        with self.lock:
+            self.last_log = f"Haptics: {on_us}us/{off_us}us x{count} ({'OK' if ok else 'ERR'})"
+        return ok
+
+    def wake_pm0(self) -> str:
+        with self.mi03_lock:
+            r = send_cli_chunked(self.h3, "power set 0", 0.35)
+        self.refresh_battery()
+        return r.strip()
+
+    def refresh_battery(self) -> dict[str, Any]:
+        with self.mi03_lock:
+            info = self.bridge.read_battery(self.h3)
+        with self.lock:
+            self.battery = info
+        return info
+
+    def set_trackpad_stream(self, enabled: bool) -> bool:
+        if enabled and not self.bridge.profile.has_tp_raw_shell:
+            with self.lock:
+                self.last_log = "Raw Z CLI disabled in 2018-11-09 (switch_official_fw.py --to 2018-05-18 restores it)"
+            return False
+        if enabled and self.tp_matrix_enabled:
+            self.set_trackpad_matrix(False)
+        with self.mi03_lock:
+            if enabled and not self.tp_stream_enabled:
+                self.gpio_watch_enabled = False
+                r = send_cli_chunked(self.h3, "trackpad", 0.25)
+                if "Trackpad dump: 0" in r:
+                    send_cli_chunked(self.h3, "trackpad", 0.25)
+                self.tp_stream_enabled = True
+            elif not enabled and self.tp_stream_enabled:
+                r = send_cli_chunked(self.h3, "trackpad", 0.25)
+                if "Trackpad dump: 1" in r:
+                    send_cli_chunked(self.h3, "trackpad", 0.25)
+                self.tp_stream_enabled = False
+        return self.tp_stream_enabled
+
+    def set_trackpad_matrix(self, enabled: bool) -> bool:
+        if enabled and not self.bridge.profile.has_tp_raw_shell:
+            with self.lock:
+                self.last_log = "8x8 Raw Matrix CLI disabled in 2018-11-09 (switch_official_fw.py --to 2018-05-18 restores it)"
+            return False
+        if enabled and self.tp_stream_enabled:
+            self.set_trackpad_stream(False)
+        with self.mi03_lock:
+            if enabled and not self.tp_matrix_enabled:
+                self.gpio_watch_enabled = False
+                write_report(self.h3, bytes([0x76, 13]) + b"trackpad raw\r")
+                time.sleep(0.18)
+                r = decode_pkts(read_packets(self.h3, 0.15))
+                if "Trackpad dump raw: 0" in r:
+                    write_report(self.h3, bytes([0x76, 13]) + b"trackpad raw\r")
+                    time.sleep(0.15)
+                self.tp_matrix_enabled = True
+                with self.lock:
+                    self.last_log = "Cirque 1CA037 8x8 Raw Matrix stream ON (~9.3 Hz)"
+            elif not enabled and self.tp_matrix_enabled:
+                write_report(self.h3, bytes([0x76, 13]) + b"trackpad raw\r")
+                time.sleep(0.22)
+                r = decode_pkts(read_packets(self.h3, 0.2))
+                if "Trackpad dump raw: 1" in r:
+                    write_report(self.h3, bytes([0x76, 13]) + b"trackpad raw\r")
+                    time.sleep(0.2)
+                    read_packets(self.h3, 0.15)
+                self.tp_matrix_enabled = False
+                with self.lock:
+                    self.last_log = "Cirque 1CA037 8x8 Raw Matrix stream OFF"
+        return self.tp_matrix_enabled
+
+    def set_gpio_watch(self, enabled: bool) -> bool:
+        if enabled and self.tp_stream_enabled:
+            self.set_trackpad_stream(False)
+        if enabled and self.tp_matrix_enabled:
+            self.set_trackpad_matrix(False)
+        self.gpio_watch_enabled = bool(enabled)
+        return self.gpio_watch_enabled
+
+    def run_safe_cmd(self, cmd: str) -> str:
+        c = cmd.strip()
+        low = c.lower()
+        if not c or "\r" in c or "\n" in c:
+            return "[blocked] Send one single-line command at a time."
+        for bad in BLOCKED_CMD_PREFIXES:
+            if low.startswith(bad):
+                return f"[blocked] Command {c!r} is protected for hardware safety."
+        with self.mi03_lock:
+            return send_cli_chunked(self.h3, c, 0.55).strip()
+
+    def snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            roll, pitch, yaw = self.ahrs.euler_deg()
+            return {
+                "connected": self.connected,
+                "hid_count": self.hid_count,
+                "bridge": self.bridge.profile.to_dict(),
+                "udp_bridge": self.broadcaster.enabled,
+                "osc_bridge": self.broadcaster.osc_enabled,
+                "bridge_pkts": self.broadcaster.packets_sent,
+                "quat": [round(x, 5) for x in self.ahrs.q],
+                "euler": [round(roll, 1), round(pitch, 1), round(yaw, 1)],
+                "acc_g": [round(x, 3) for x in self.acc_g],
+                "gyr_dps": [round(x, 1) for x in self.gyr_dps],
+                "acc_mag": round(self.acc_mag, 3),
+                "peak_g": round(self.peak_g, 2),
+                "peak_dps": round(self.peak_dps, 1),
+                "imu_hz": round(self.imu_hz, 1),
+                "imu_total": self.imu_total,
+                "imu_drops": self.imu_drops,
+                "wave": list(self.wave),
+                "btn_mask": self.btn_mask,
+                "trig_byte": self.trig_byte,
+                "pad_x": self.pad_x,
+                "pad_y": self.pad_y,
+                "mi02_count": self.mi02_count,
+                "mi02_hex": list(self.mi02_last),
+                "mi02_ever_nz": list(self.mi02_ever_nz),
+                "mi02_hidden_hits": list(self.mi02_hidden_hits),
+                "mi02_diff_log": list(self.mi02_diff_log),
+                "tp_stream": self.tp_stream_enabled,
+                "tp_matrix_on": self.tp_matrix_enabled,
+                "tp_matrix": list(self.tp_matrix),
+                "tp_matrix_frames": self.tp_matrix_frames,
+                "tp_matrix_sum": self.tp_matrix_sum,
+                "tp_matrix_max": self.tp_matrix_max,
+                "tp_matrix_peaks": self.tp_matrix_peaks,
+                "tp_z": self.tp_z,
+                "tp_touch_raw": self.tp_touch_raw,
+                "tp_z_hist": list(self.tp_z_hist),
+                "tp_lines": self.tp_lines,
+                "gpio_watch": self.gpio_watch_enabled,
+                "gpios": dict(self.gpios),
+                "gpio_changes": dict(self.gpio_changes),
+                "gpio_events": list(self.gpio_events),
+                "fpga_poll": self.fpga_poll_enabled,
+                "fpga": dict(self.fpga),
+                "attiny_cap_on": self.attiny_cap_enabled,
+                "attiny_cap_raw": list(self.attiny_cap_raw),
+                "attiny_cap_base": [round(x, 1) for x in self.attiny_cap_base],
+                "attiny_cap_frames": self.attiny_cap_frames,
+                "attiny_cap_status": self.attiny_cap_status,
+                "battery": dict(self.battery),
+                "led_hex": self.led_hex,
+                "last_log": self.last_log,
+            }
+
+
+STATE = SwordLiveState()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:
+        return  # quiet HTTP server logs
+
+    def _send_json(self, obj: Any, code: int = 200) -> None:
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        if self.path in ("/", "/index.html"):
+            data = HTML_PATH.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
+        if self.path == "/api/state":
+            self._send_json(STATE.snapshot())
+            return
+
+        if self.path == "/api/bridge":
+            self._send_json({"ok": True, "bridge": STATE.bridge.profile.to_dict()})
+            return
+
+        if self.path == "/events":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            try:
+                while not STATE.stop_ev.is_set():
+                    payload = f"data: {json.dumps(STATE.snapshot())}\n\n".encode("utf-8")
+                    self.wfile.write(payload)
+                    self.wfile.flush()
+                    time.sleep(0.033)  # ~30 Hz smooth UI push (1000 Hz IMU fused on backend)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            return
+
+        self.send_error(HTTPStatus.NOT_FOUND)
+
+    def do_POST(self) -> None:
+        n = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(n) if n > 0 else b"{}"
+        try:
+            req = json.loads(body.decode("utf-8"))
+        except Exception:
+            req = {}
+
+        if self.path == "/api/led":
+            out = STATE.set_led(str(req.get("hex", "00ff00")))
+            self._send_json({"ok": True, "out": out})
+            return
+        if self.path == "/api/haptics":
+            ok = STATE.trigger_haptics(req.get("on_us", 600), req.get("off_us", 600), req.get("count", 30))
+            self._send_json({"ok": ok})
+            return
+        if self.path == "/api/wake":
+            out = STATE.wake_pm0()
+            self._send_json({"ok": True, "out": out})
+            return
+        if self.path == "/api/reset_yaw":
+            with STATE.lock:
+                STATE.ahrs.zero_yaw()
+                STATE.peak_g = STATE.acc_mag
+                STATE.peak_dps = 0.0
+            self._send_json({"ok": True})
+            return
+        if self.path == "/api/trackpad_stream":
+            en = STATE.set_trackpad_stream(bool(req.get("enabled", False)))
+            self._send_json({"ok": True, "enabled": en})
+            return
+        if self.path == "/api/trackpad_matrix":
+            en = STATE.set_trackpad_matrix(bool(req.get("enabled", False)))
+            self._send_json({"ok": True, "enabled": en})
+            return
+        if self.path == "/api/gpio_watch":
+            en = STATE.set_gpio_watch(bool(req.get("enabled", False)))
+            self._send_json({"ok": True, "enabled": en})
+            return
+        if self.path == "/api/attiny_cap":
+            en = STATE.set_attiny_cap(bool(req.get("enabled", False)))
+            self._send_json({"ok": True, "enabled": en})
+            return
+        if self.path == "/api/attiny_zero":
+            with STATE.lock:
+                STATE.attiny_cap_base = [float(v) for v in STATE.attiny_cap_raw]
+            self._send_json({"ok": True})
+            return
+        if self.path == "/api/fpga_poll":
+            STATE.fpga_poll_enabled = bool(req.get("enabled", False))
+            if STATE.fpga_poll_enabled:
+                STATE.refresh_fpga(once_static=True)
+            self._send_json({"ok": True, "enabled": STATE.fpga_poll_enabled})
+            return
+        if self.path == "/api/fpga_toggle":
+            bit = int(req.get("bit", -1))
+            fp = STATE.toggle_fpga_gpio(bit)
+            self._send_json({"ok": True, "fpga": fp})
+            return
+        if self.path == "/api/fpga_restore":
+            with STATE.fpga_lock:
+                STATE._fpga_wr(0x35, 0x0000)
+                STATE._fpga_wr(0x33, 0x0019)
+                STATE._fpga_prev_in = None
+                STATE.fpga["fg_changes"] = [0] * 10
+            fp = STATE.refresh_fpga()
+            self._send_json({"ok": True, "fpga": fp})
+            return
+        if self.path == "/api/gpio_reset_deltas":
+            with STATE.lock:
+                STATE.gpio_changes.clear()
+                STATE.gpio_events.clear()
+            self._send_json({"ok": True})
+            return
+        if self.path == "/api/mi02_reset_log":
+            with STATE.lock:
+                STATE.mi02_diff_log.clear()
+                STATE.mi02_prev_by_type.clear()
+                STATE.mi02_ever_nz = [0] * 64
+                STATE.mi02_hidden_hits.clear()
+                STATE.mi02_log_path.write_text("# Live MI_02 byte-diff log (reset)\n", encoding="utf-8")
+            self._send_json({"ok": True})
+            return
+        if self.path == "/api/battery":
+            info = STATE.refresh_battery()
+            self._send_json({"ok": True, "battery": info})
+            return
+        if self.path == "/api/bridge_udp":
+            STATE.broadcaster.enabled = bool(req.get("enabled", False))
+            self._send_json({"ok": True, "enabled": STATE.broadcaster.enabled})
+            return
+        if self.path == "/api/bridge_osc":
+            STATE.broadcaster.osc_enabled = bool(req.get("enabled", False))
+            self._send_json({"ok": True, "enabled": STATE.broadcaster.osc_enabled})
+            return
+        if self.path == "/api/cmd":
+            out = STATE.run_safe_cmd(str(req.get("cmd", "")))
+            self._send_json({"ok": True, "out": out})
+            return
+
+        self.send_error(HTTPStatus.NOT_FOUND)
+
+
+def main() -> int:
+    STATE.start()
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    print(f"[*] Pimax Sword Live Visualizer running at http://127.0.0.1:{PORT}", flush=True)
+    print(f"[*] Status: {STATE.last_log}", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+        STATE.stop()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

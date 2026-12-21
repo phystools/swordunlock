@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" role="img" aria-label="Differential CVD Capacitive Sensing Physics">
+  <defs>
+    <style>
+      .t-title { font: 700 20px 'Roboto', system-ui, sans-serif; fill: #dce0e8; }
+      .t-sub   { font: 400 13px 'Roboto', system-ui, sans-serif; fill: #8a92a3; }
+      .t-h     { font: 700 14px 'Roboto', system-ui, sans-serif; fill: #dce0e8; }
+      .t-b     { font: 400 12px 'Roboto', system-ui, sans-serif; fill: #b4bccb; }
+      .t-m     { font: 500 11.5px 'Roboto Mono', monospace; fill: #dce0e8; }
+      .t-ms    { font: 500 10.5px 'Roboto Mono', monospace; fill: #8a92a3; }
+      .t-tag   { font: 700 10.5px 'Roboto Mono', monospace; }
+    </style>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#8f9ceb"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#62c6bc"/>
+    </marker>
+    <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#6d768a"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="420" rx="14" fill="#181a20"/>
+  <text x="36" y="42" class="t-title">Differential Hardware CVD Capacitive Sensing (CAP1617v1)</text>
+  <text x="36" y="64" class="t-sub">Dual-phase charge transfer between ATtiny1617 internal ADC S/H capacitor (C_hold) and handle electrode (C_ext + ΔC_finger) cancels 50/60 Hz hum</text>
+  <rect x="36" y="92" width="548" height="226" rx="14" fill="#20232b" stroke="#8f9ceb" stroke-width="1.5"/>
+  <text x="56" y="120" class="t-tag" fill="#8f9ceb">PHASE A · SENSOR LOW, C_HOLD HIGH</text>
+  <text x="56" y="142" class="t-b">1. Discharge handle pad C_ext → 0 V while pre-charging C_hold → V_DD</text>
+  <text x="56" y="160" class="t-b">2. Float pad &amp; connect ADC MUX → charges share through 0201 resistor</text>
+  <rect x="78" y="186" width="114" height="52" rx="8" fill="#242942" stroke="#8f9ceb"/>
+  <text x="135" y="208" text-anchor="middle" class="t-m" fill="#8f9ceb">C_hold</text>
+  <text x="135" y="226" text-anchor="middle" class="t-ms">Pre: V_DD</text>
+  <line x1="192" y1="212" x2="266" y2="212" stroke="#8f9ceb" stroke-width="2.4" marker-end="url(#arr)"/>
+  <rect x="272" y="196" width="72" height="32" rx="6" fill="#181a20" stroke="#303645"/>
+  <text x="308" y="216" text-anchor="middle" class="t-ms">R_damp</text>
+  <line x1="344" y1="212" x2="394" y2="212" stroke="#8f9ceb" stroke-width="2.4"/>
+  <rect x="396" y="186" width="146" height="52" rx="8" fill="#181a20" stroke="#303645"/>
+  <text x="469" y="208" text-anchor="middle" class="t-m">C_ext + ΔC_finger</text>
+  <text x="469" y="226" text-anchor="middle" class="t-ms">Pre: 0 V</text>
+  <rect x="56" y="258" width="508" height="42" rx="8" fill="#181a20"/>
+  <text x="310" y="284" text-anchor="middle" class="t-m" fill="#8f9ceb">V_A = V_DD · C_hold / (C_hold + C_ext)  [drops with touch]</text>
+  <rect x="616" y="92" width="548" height="226" rx="14" fill="#20232b" stroke="#62c6bc" stroke-width="1.5"/>
+  <text x="636" y="120" class="t-tag" fill="#62c6bc">PHASE B · SENSOR HIGH, C_HOLD LOW</text>
+  <text x="636" y="142" class="t-b">1. Charge handle pad C_ext → V_DD while discharging C_hold → GND (0x1F)</text>
+  <text x="636" y="160" class="t-b">2. Float pad &amp; connect ADC MUX → charges equalize in opposite polarity</text>
+  <rect x="658" y="186" width="114" height="52" rx="8" fill="#181a20" stroke="#303645"/>
+  <text x="715" y="208" text-anchor="middle" class="t-m">C_hold</text>
+  <text x="715" y="226" text-anchor="middle" class="t-ms">Pre: 0 V</text>
+  <line x1="850" y1="212" x2="776" y2="212" stroke="#62c6bc" stroke-width="2.4" marker-end="url(#arr-teal)"/>
+  <rect x="852" y="196" width="72" height="32" rx="6" fill="#181a20" stroke="#303645"/>
+  <text x="888" y="216" text-anchor="middle" class="t-ms">R_damp</text>
+  <line x1="974" y1="212" x2="924" y2="212" stroke="#62c6bc" stroke-width="2.4"/>
+  <rect x="976" y="186" width="146" height="52" rx="8" fill="#1b3334" stroke="#62c6bc"/>
+  <text x="1049" y="208" text-anchor="middle" class="t-m" fill="#62c6bc">C_ext + ΔC_finger</text>
+  <text x="1049" y="226" text-anchor="middle" class="t-ms">Pre: V_DD</text>
+  <rect x="636" y="258" width="508" height="42" rx="8" fill="#181a20"/>
+  <text x="890" y="284" text-anchor="middle" class="t-m" fill="#62c6bc">V_B = V_DD · C_ext / (C_hold + C_ext)  [rises with touch]</text>
+  <rect x="36" y="338" width="1128" height="58" rx="12" fill="#1b3334" stroke="#62c6bc" stroke-width="1.6"/>
+  <text x="600" y="364" text-anchor="middle" class="t-h" fill="#62c6bc">DIFFERENTIAL OUTPUT:   Raw[ch] = Σ (1023 + V_B − V_A)   (8×–32× Oversampled · 14-Bit Effective)</text>
+  <text x="600" y="384" text-anchor="middle" class="t-ms">Common-mode EMI cancels out · 2× signal gain · Monotonic with finger capacitance · Ratiometric to V_DD (zero battery-voltage drift)</text>
+</svg>

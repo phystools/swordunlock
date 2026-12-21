@@ -1,0 +1,102 @@
+---
+title: SwordUnlock
+description: Pure-USB Pimax Sword hardware unlock, open-source 16-channel ATtiny1617 capacitive finger-tracking firmware (CAP1617v1), and 1000 Hz live telemetry visualizer
+---
+
+<style>{`main .content-panel:first-of-type { display: none; }`}</style>
+
+import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
+
+<div class="su-hero-banner">
+  <img class="su-banner-logo su-fig-light" src="/swordunlock/assets/swordunlock-lockup-light.svg" alt="phystools | SwordUnlock" />
+  <img class="su-banner-logo su-fig-dark" src="/swordunlock/assets/swordunlock-lockup-dark.svg" alt="phystools | SwordUnlock" />
+  <p>
+    <strong>Pure-USB Pimax Sword (<code>SWORD_MB_R_DVT2</code>) hardware unlock, open-source 16-channel <code>ATtiny1617</code> capacitive finger-tracking firmware (<code>CAP1617v1</code>), and <code>1000 Hz</code> live telemetry visualizer.</strong><br />
+    Zero shell opening, zero soldering, zero third-party proprietary binaries. Full silicon-verified characterization of all <code>8</code> onboard chips, discovery of the hidden <code>nRF52832 ↔ ATtiny1617</code> UART0 bridge, and brick-proof open-source differential CVD finger tracking.
+  </p>
+  <div class="su-cta-row">
+    <a class="su-btn su-btn--primary" href="/swordunlock/story/how-we-got-here/">How We Got Here &rarr;</a>
+    <a class="su-btn su-btn--primary" href="/swordunlock/guides/manual-setup/">Manual Setup &amp; Flashing &rarr;</a>
+    <a class="su-btn" href="/swordunlock/hardware/board-architecture/">8-Chip Architecture</a>
+    <a class="su-btn" href="/swordunlock/firmware/cap1617-capsense/">CAP1617v1 Firmware</a>
+    <a class="su-btn" href="/swordunlock/guides/visualizer-and-telemetry/">1000 Hz Visualizer</a>
+    <a class="su-btn" href="https://github.com/phystools/swordunlock">GitHub &#8599;</a>
+  </div>
+</div>
+
+<div class="su-hero-art">
+  <img class="su-fig-light" src="/swordunlock/figures/hero_sword_minimalist_light.png" alt="Minimalist technical cutaway of Pimax Sword capacitive handle flex and 4-chip USB bridge" />
+  <img class="su-fig-dark" src="/swordunlock/figures/hero_sword_minimalist_dark.png" alt="Minimalist technical cutaway of Pimax Sword capacitive handle flex and 4-chip USB bridge" />
+</div>
+
+## What We Unlocked
+
+<CardGrid>
+  <Card title="Hidden nRF52832 ↔ ATtiny1617 Bridge" icon="magnifier">
+    Exhaustive pure-USB silicon scans across <strong>48/48 <code>ATSAMG55</code> pins</strong>, <strong>95/95 <code>iCE40HX8K</code> balls</strong>, and <strong>32/32 <code>nRF52832</code> GPIOs</strong> revealed the undocumented <code>38,400 bps</code> UART0 link (<code>P0.23/P0.24/P0.08</code> &rarr; <code>PA2/PA1/PB3</code>) straight to <code>ATtiny1617</code> (<code>1E 94 20</code>).
+  </Card>
+  <Card title="The Blank-Flash Mystery Solved" icon="open-book">
+    Capturing and disassembling all <code>16 KB</code> of <code>ATtiny1617</code> flash &amp; fuses over pure USB proved every Sword shipped with Pimax's <strong><code>1,620 B</code> <code>STK500v1</code> bootloader</strong> (<code>BOOTEND = 8</code>) and <strong>100% blank <code>0xFF</code> application flash</strong> at <code>0x0800..0x3FFF</code>.
+  </Card>
+  <Card title="Open-Source 16-Ch CAP1617v1 Firmware" icon="rocket">
+    <code>attiny1617_capsense.c</code> (<code>2,432 B</code>, <code>38 &times; 64 B</code> pages) scans all <code>15</code> hardware <code>ADC0</code>/<code>ADC1</code> PTC handle electrodes via <strong>differential rail-to-rail CVD</strong> plus <code>PB2</code> RC timing and a <strong><code>15 &times; 15</code> mutual-capacitance matrix</strong> in <code>~10.5 ms</code>.
+  </Card>
+  <Card title="Brick-Proof Hardware Protection" icon="approve-check">
+    Silicon fuse <code>BOOTEND = 8</code> hardware-protects the factory bootloader (<code>0x0000..0x07FF</code>), paired with an atomic <code>waddr &gt;= 0x0400</code> guard, <code>64/64 B</code> readback verification, and dual software/pin bootloader escapes.
+  </Card>
+  <Card title="1000 Hz IMU & 8x8 Cirque Matrix" icon="laptop">
+    Unlocks persistent <code>1000 Hz &plusmn;16 G</code> <code>MPU-6500</code> USB streaming (<code>0</code> drops), Cirque <code>1CA037</code> live <code>8 &times; 8</code> raw mutual-capacitance imaging (<code>~9.3 Hz</code>), thumb hover tuning (<code>trackpad_z_on = 1200</code>), and live <code>iCE40HX8K</code> register tapping.
+  </Card>
+  <Card title="4208 mV Li-Po Safety Guard" icon="warning">
+    Every config workflow enforces <code>charge_voltage_limit_mv = 4208</code> for the Sword's <code>4.20 V</code> Sony NP-BX1 cell (preventing stock Vive <code>4.40 V</code> LiHV overcharge) and <code>trigger = false</code> stability protection.
+  </Card>
+</CardGrid>
+
+## How We Got Here
+
+<img class="su-fig-light" src="/swordunlock/figures/fig1_journey_timeline_light.svg" alt="Six-stage pure-USB discovery timeline from HID debug shell to open-source ATtiny1617 finger tracking" />
+<img class="su-fig-dark" src="/swordunlock/figures/fig1_journey_timeline_dark.svg" alt="Six-stage pure-USB discovery timeline from HID debug shell to open-source ATtiny1617 finger tracking" />
+
+:::tip[Verified Hardware Measurements (Live `SWORD_MB_R_DVT2`)]
+- **Zero-Unknowns Board Audit:** `48/48` `ATSAMG55J19` pins, `95/95` `Lattice iCE40HX8K-CB132` BGA balls (via a `74.06 MHz` open-source Project IceStorm probe bitstream), `32/32` `nRF52832` GPIOs (`64 MHz` `nrfscan`), and `22/22` `ATtiny1617` I/Os verified directly on live silicon over pure USB.
+- **ATtiny1617 Live Silicon Fuses:** `OSCCFG = 0x02` (`10 MHz`), `SYSCFG0 = 0xF6` (`UPDI`), `BOOTEND = 0x08` (`2,048 B` protected), `LOCKBIT = 0xC5` (**unlocked**), signature `0x1E 0x94 0x20`.
+- **Live Telemetry Performance:** `1,001 pkts/s` unique `1000 Hz ±16 G` IMU (`0` overflows over `93,346` consecutive interrupts), `166.7 Hz` Cirque `1CA037` trackpad + `~9.3 Hz` `8×8` raw capacitance heatmap, and `~10.5 ms` full 16-channel `CAP1617v1` frame capture.
+:::
+
+## Quick Start
+
+:::note[One-Click Installer Status]
+A Windows one-click installer is currently staged locally for end-to-end hardware verification and is intentionally **not published yet**. Until verification completes, use the manual setup steps below.
+:::
+
+<Tabs>
+  <TabItem label="Live 1000 Hz Visualizer (Zero Deps)">
+    ```powershell
+    git clone https://github.com/phystools/swordunlock.git
+    cd swordunlock
+
+    # Runs on Python 3.10+ stdlib + native Windows HID (zero pip installs required!)
+    python host/visualizer/sword_visualizer.py
+    # Open http://127.0.0.1:8765
+    ```
+  </TabItem>
+  <TabItem label="Build & Flash CAP1617v1">
+    ```powershell
+    # 1. Build open-source ATtiny1617 CAP1617v1 firmware (WSL + gcc-avr / binutils-avr)
+    python firmware/attiny1617/build_attiny_capsense.py
+
+    # 2. Flash ATtiny1617 (0x0800..0x117F) atomically over pure USB & stream 16 electrodes
+    python host/swordunlock/flash_capsense.py
+    ```
+  </TabItem>
+  <TabItem label="Safe Official Firmware Switcher">
+    ```powershell
+    # Check live firmware, HWID, FPGA version, and 4208 mV Li-Po charge guard
+    python host/swordunlock/switch_official_fw.py --status
+
+    # Switch cleanly between official Valve-signed Watchman v3 profiles (uses your local SteamVR)
+    python host/swordunlock/switch_official_fw.py --to 2018-11-09
+    python host/swordunlock/switch_official_fw.py --to 2018-05-18
+    ```
+  </TabItem>
+</Tabs>

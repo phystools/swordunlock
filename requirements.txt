@@ -1,0 +1,2 @@
+# Zero mandatory third-party Python dependencies!
+# SwordUnlock runs on pure Python 3.10+ stdlib + native Windows HID ctypes (Win32 SetupAPI/hid.dll).
