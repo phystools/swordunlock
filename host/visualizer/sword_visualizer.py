@@ -219,11 +219,13 @@ class SwordLiveState:
 
         # Live ATtiny1617 16-ch Capacitive Finger Tracking (via nRF52832 P0.23/P0.24 UART0 bridge!)
         self.attiny_cap_enabled = False
+        self.attiny_cap_guard = 1  # default to floating guard (1.2x-2.25x higher Ring/Pinky SNR)
         self.attiny_cap_raw: list[int] = [0] * 16
         self.attiny_cap_base: list[float] = [0.0] * 16
         self.attiny_cap_frames = 0
         self.attiny_cap_status = "Idle (toggle ON once CAP1617v1 is flashed)"
         self._attiny_tx_primed = False
+        self._attiny_guard_synced = False
 
         # Battery / status + Cross-Firmware Translation Bridge
         self.bridge = SwordFirmwareBridge()
@@ -598,30 +600,83 @@ class SwordLiveState:
 
             time.sleep(0.05)
 
-    def _attiny_rf_cmd(self, cmd: str, wait: float = 0.09) -> str:
+    def _attiny_rf_cmd(self, cmd: str, wait: float = 0.05) -> str:
         read_packets(self.h3, 0.008)
         raw = (cmd + "\r").encode("ascii")
-        write_report(self.h3, bytes([0x76, len(raw)]) + raw)
-        time.sleep(wait)
-        return decode_pkts(read_packets(self.h3, 0.09))
+        # 2018-11-09 MI_03 CLI overlaps chunks if >8B or <30ms apart -> chunk safely at 8B!
+        for i in range(0, len(raw), 8):
+            ch = raw[i : i + 8]
+            write_report(self.h3, bytes([0x76, len(ch)]) + ch)
+            if i + 8 < len(raw):
+                time.sleep(0.032)
+        deadline = time.monotonic() + max(wait + 0.12, 0.16)
+        chunks: list[bytes] = []
+        if wait > 0.025:
+            time.sleep(min(wait, 0.032))
+        while time.monotonic() < deadline:
+            pkts = read_packets(self.h3, 0.015)
+            if pkts:
+                chunks.extend(pkts)
+                txt = decode_pkts(chunks)
+                if txt.rstrip().endswith("#"):
+                    return txt
+        return decode_pkts(chunks)
+
+    def _attiny_extract_cafe(self, out: str) -> tuple[bytes | None, int, int]:
+        m_mb = re.search(r"mbox=(\d+)->(\d+)", out)
+        mb0 = int(m_mb.group(1)) if m_mb else -1
+        mb1 = int(m_mb.group(2)) if m_mb else -1
+        m1 = re.search(r"rx\[0\.\.31\]:((?:\s+[0-9a-f]{2})+)", out)
+        m2 = re.search(r"rx\[32\.\.63\]:((?:\s+[0-9a-f]{2})+)", out)
+        if m1 and m2:
+            raw = bytes.fromhex((m1.group(1) + m2.group(1)).replace(" ", ""))
+            idx = raw.find(b"\xca\xfe")
+            if idx != -1 and idx + 48 <= len(raw):
+                return raw[idx : idx + 48], mb0, mb1
+        return None, mb0, mb1
 
     def _attiny_rf_xfer(self, sub: int, a1: int, a2: int, extra: float = 0.03) -> bytes | None:
-        self._attiny_rf_cmd(f"audio rf {sub} {a1} {a2}", 0.08 + extra)
-        for _ in range(2):
-            out = self._attiny_rf_cmd("audio rf 15 0 0", 0.10)
-            m1 = re.search(r"rx\[0\.\.31\]:((?:\s+[0-9a-f]{2})+)", out)
-            m2 = re.search(r"rx\[32\.\.63\]:((?:\s+[0-9a-f]{2})+)", out)
-            if m1 and m2:
-                raw = bytes.fromhex((m1.group(1) + m2.group(1)).replace(" ", ""))
-                idx = raw.find(b"\xca\xfe")
-                if idx != -1 and idx + 48 <= len(raw):
-                    b = raw[idx : idx + 48]
-                    if b[2] == sub:
-                        return b
+        out0 = self._attiny_rf_cmd(f"audio rf {sub} {a1} {a2}", 0.04 + extra)
+        b0, mb0, mb1 = self._attiny_extract_cafe(out0)
+        if b0 and (mb0 < 0 or mb1 > mb0) and b0[2] == sub:
+            return b0
+        for _ in range(3):
+            out = self._attiny_rf_cmd("audio rf 15 0 0", 0.045 + extra)
+            b, _, mb_now = self._attiny_extract_cafe(out)
+            if b and (mb0 < 0 or mb_now > mb0) and b[2] == sub:
+                return b
+            time.sleep(0.025)
         return None
+
+    def _apply_attiny_guard_locked(self, guard: int) -> bool:
+        """Send live CAP1617v1 'C' command (N=8, CTRLC=0x12, SAMPCTRL=2, guard=0|1). Must hold mi03_lock."""
+        payload = bytes([ord("C"), 8, 0x12, 2, 1 if guard else 0])
+        for i, val in enumerate(payload):
+            for _ in range(3):
+                b = self._attiny_rf_xfer(12, i, val, 0.0)
+                if b and b[2] == 12 and b[3] == i and b[4] == val and b[5] == 0xAA:
+                    break
+        b_rx = self._attiny_rf_xfer(13, len(payload), 0, 0.04)
+        self._attiny_tx_primed = False
+        if b_rx and b_rx[2] == 13 and b_rx[5] >= 6 and b_rx[8] == 0xAA and b_rx[9] == 0x58:
+            self.attiny_cap_guard = 1 if b_rx[13] else 0
+            self._attiny_guard_synced = True
+            return True
+        return False
+
+    def set_attiny_guard(self, floating: bool) -> int:
+        g = 1 if floating else 0
+        with self.mi03_lock:
+            self._apply_attiny_guard_locked(g)
+        with self.lock:
+            self.attiny_cap_guard = g
+            self.attiny_cap_base = [0.0] * 16  # auto re-zero on next frame
+        return self.attiny_cap_guard
 
     def _poll_attiny_cap_once(self) -> tuple[int, list[int]] | None:
         with self.mi03_lock:
+            if not self._attiny_guard_synced:
+                self._apply_attiny_guard_locked(self.attiny_cap_guard)
             if not self._attiny_tx_primed:
                 b0 = self._attiny_rf_xfer(12, 0, ord("S"), 0.0)
                 if not (b0 and b0[5] == 0xAA):
@@ -640,7 +695,7 @@ class SwordLiveState:
             if crc == rx[-1]:
                 return rx[2], list(struct.unpack_from("<16H", rx, 4))
         with self.lock:
-            self.attiny_cap_status = f"No CAP1617v1 frame (rx={len(rx)}B) — run flash_and_run_capsense.py after battery cycle"
+            self.attiny_cap_status = f"No CAP1617v1 frame (rx={len(rx)}B) — run host/swordunlock/flash_capsense.py after battery cycle"
         self._attiny_tx_primed = False
         return None
 
@@ -872,6 +927,28 @@ class SwordLiveState:
         with self.mi03_lock:
             return send_cli_chunked(self.h3, c, 0.55).strip()
 
+    def _compute_fingers_locked(self) -> dict[str, float]:
+        """Compute normalized 0.0..1.0 finger curls + capacitive button touch from live ATtiny1617 + Cirque."""
+        thumb = 1.0 if (self.btn_mask & 0x100000) else 0.0
+        if self.attiny_cap_frames <= 0:
+            return {"thumb": thumb, "index": 0.0, "middle": 0.0, "ring": 0.0, "pinky": 0.0, "cap_menu": 0.0, "cap_sys": 0.0}
+        d = [self.attiny_cap_raw[i] - self.attiny_cap_base[i] for i in range(16)]
+
+        def norm(val: float, dead: float, span: float) -> float:
+            return round(max(0.0, min(1.0, (val - dead) / span)), 3)
+
+        ring_avg = (d[9] + d[10] + d[11] + d[12] + d[13]) / 5.0
+        pinky_sig = max(d[5], d[8], d[14])
+        return {
+            "thumb": thumb,
+            "index": norm(d[1], 12.0, 310.0),
+            "middle": norm(d[6], 15.0, 520.0),
+            "ring": norm(ring_avg, 5.0, 62.0),
+            "pinky": norm(pinky_sig, 5.0, 65.0),
+            "cap_menu": norm(d[4], 6.0, 36.0),
+            "cap_sys": norm(d[7], 6.0, 26.0),
+        }
+
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
             roll, pitch, yaw = self.ahrs.euler_deg()
@@ -920,10 +997,12 @@ class SwordLiveState:
                 "fpga_poll": self.fpga_poll_enabled,
                 "fpga": dict(self.fpga),
                 "attiny_cap_on": self.attiny_cap_enabled,
+                "attiny_cap_guard": self.attiny_cap_guard,
                 "attiny_cap_raw": list(self.attiny_cap_raw),
                 "attiny_cap_base": [round(x, 1) for x in self.attiny_cap_base],
                 "attiny_cap_frames": self.attiny_cap_frames,
                 "attiny_cap_status": self.attiny_cap_status,
+                "fingers": self._compute_fingers_locked(),
                 "battery": dict(self.battery),
                 "led_hex": self.led_hex,
                 "last_log": self.last_log,
@@ -1029,6 +1108,10 @@ class Handler(BaseHTTPRequestHandler):
             with STATE.lock:
                 STATE.attiny_cap_base = [float(v) for v in STATE.attiny_cap_raw]
             self._send_json({"ok": True})
+            return
+        if self.path == "/api/attiny_guard":
+            g = STATE.set_attiny_guard(bool(req.get("floating", True)))
+            self._send_json({"ok": True, "guard": g})
             return
         if self.path == "/api/fpga_poll":
             STATE.fpga_poll_enabled = bool(req.get("enabled", False))

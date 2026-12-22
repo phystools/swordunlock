@@ -353,12 +353,15 @@
       <span style="display:flex;gap:8px;align-items:center;">
         <span id="vAttinyStat" style="font-family:monospace;font-size:11px;color:var(--cyan)">Idle</span>
         <button id="btnAttinyCap" onclick="toggleAttinyCap()">ATtiny Capsense: OFF</button>
+        <button id="btnAttinyGuard" onclick="toggleAttinyGuard()">Guard: Floating (Hi-SNR)</button>
         <button onclick="post('/api/attiny_zero',{})">Zero Baseline</button>
       </span>
     </h2>
+    <!-- Live 5-Finger Analog Curl + Capacitive Button Touch Summary -->
+    <div id="fingerRow" style="display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin-top:6px;margin-bottom:8px;"></div>
     <div id="attinyGrid" style="display:grid;grid-template-columns:repeat(8,1fr);gap:6px;margin-top:6px;"></div>
     <div style="font-size:11px;color:var(--muted);margin-top:6px;">
-      15 hardware ADC0/ADC1 differential CVD channels (PA3..PA7, PB5/4/1/0, PC0..PC5) + PB2 RC · 38,400 bps via nRF52832 P0.23/P0.24 · P0.08=PB3 BOOT_EN
+      Hardware-verified Pimax Sword map: Thumb=Cirque 1CA037 · Index/Trig=CH1(PA4) · Middle/Grip=CH6(PB4) · Ring=CH9–13(PC0–4) · Pinky=CH5(PB5)+CH8(PB0)+CH14(PC5) · Menu Cap=CH4(PA7) · System Cap=CH7(PB1)
     </div>
   </div>
 
@@ -409,7 +412,31 @@
 </div>
 
 <script>
-const ATTINY_CH = ["PA3(Y0)","PA4(X0)","PA5(X1)","PA6(X2)","PA7(X3)","PB5(X12)","PB4(X13)","PB1(X4)","PB0(X5)","PC0(X6)","PC1(X7)","PC2(X8)","PC3(X9)","PC4(X10)","PC5(X11)","PB2(RC)"];
+const ATTINY_CH = [
+  "CH0 PA3 · NC","CH1 PA4 · Index/Trig","CH2 PA5 · Trace","CH3 PA6 · Trace",
+  "CH4 PA7 · Menu Cap","CH5 PB5 · Pinky","CH6 PB4 · Mid/Grip","CH7 PB1 · Sys Cap",
+  "CH8 PB0 · Pinky","CH9 PC0 · Ring 1","CH10 PC1 · Ring 2","CH11 PC2 · Ring 3",
+  "CH12 PC3 · Ring 4","CH13 PC4 · Ring 5","CH14 PC5 · Pinky Edge","CH15 PB2 · NC"
+];
+const FINGER_DEFS = [
+  { key: "thumb",    label: "Thumb",      sub: "Cirque Trackpad", color: "#38bdf8" },
+  { key: "index",    label: "Index",      sub: "CH1 PA4 (Trig)",  color: "#34d399" },
+  { key: "middle",   label: "Middle",     sub: "CH6 PB4 (Grip)",  color: "#fbbf24" },
+  { key: "ring",     label: "Ring",       sub: "CH9..13 PC0..4",  color: "#a78bfa" },
+  { key: "pinky",    label: "Pinky",      sub: "CH5/8/14",        color: "#fb7185" },
+  { key: "cap_menu", label: "Menu Touch", sub: "CH4 PA7 Cap",     color: "#22d3ee" },
+  { key: "cap_sys",  label: "Sys Touch",  sub: "CH7 PB1 Cap",     color: "#f472b6" },
+];
+const fingerRow = document.getElementById('fingerRow');
+const fingerEls = {};
+for (const f of FINGER_DEFS) {
+  const box = document.createElement('div');
+  box.className = 'gpio-chip';
+  box.style.padding = '8px';
+  box.innerHTML = `<div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700;"><span>${f.label}</span><span id="fv_${f.key}" style="font-family:monospace;color:${f.color}">0%</span></div><div style="font-size:9px;color:var(--muted);margin:2px 0 5px;">${f.sub}</div><div style="height:7px;background:#0a101d;border-radius:4px;overflow:hidden;border:1px solid #1b2840;"><div id="fb_${f.key}" style="height:100%;width:0%;background:${f.color};transition:width 0.08s;"></div></div>`;
+  fingerRow.appendChild(box);
+  fingerEls[f.key] = { box, val: box.querySelector(`#fv_${f.key}`), bar: box.querySelector(`#fb_${f.key}`), color: f.color };
+}
 const attinyGrid = document.getElementById('attinyGrid');
 const attinyCells = [];
 for (let i = 0; i < 16; i++) {
@@ -420,12 +447,19 @@ for (let i = 0; i < 16; i++) {
   attinyCells.push(d);
 }
 let attinyCapOn = false;
+let attinyGuardFloat = true;
 async function toggleAttinyCap() {
   const r = await post('/api/attiny_cap', { enabled: !attinyCapOn });
   attinyCapOn = !!r.enabled;
   const b = document.getElementById('btnAttinyCap');
   b.textContent = 'ATtiny Capsense: ' + (attinyCapOn ? 'ON' : 'OFF');
   b.className = attinyCapOn ? 'active' : '';
+}
+async function toggleAttinyGuard() {
+  const r = await post('/api/attiny_guard', { floating: !attinyGuardFloat });
+  attinyGuardFloat = !!(r.guard);
+  const bg = document.getElementById('btnAttinyGuard');
+  bg.textContent = 'Guard: ' + (attinyGuardFloat ? 'Floating (Hi-SNR)' : 'Grounded');
 }
 
 const WATCH_PINS = ["PA9","PA10","PA18","PA25","PA26","PA7","PA8","PA16","PA24","PA29","PA30","PB0","PB1","PB8","PB9","PB15"];
@@ -893,13 +927,27 @@ es.onmessage = (ev) => {
     }
   }
 
-  // Update ATtiny1617 16-channel capacitive finger grid
+  // Update ATtiny1617 16-channel capacitive finger grid + 5-finger curl bars
   if (s.attiny_cap_raw) {
     attinyCapOn = !!s.attiny_cap_on;
+    attinyGuardFloat = !!(s.attiny_cap_guard);
     const ba = document.getElementById('btnAttinyCap');
     ba.textContent = 'ATtiny Capsense: ' + (attinyCapOn ? 'ON' : 'OFF');
     ba.className = attinyCapOn ? 'active' : '';
+    const bg = document.getElementById('btnAttinyGuard');
+    if (bg) bg.textContent = 'Guard: ' + (attinyGuardFloat ? 'Floating (Hi-SNR)' : 'Grounded');
     document.getElementById('vAttinyStat').textContent = s.attiny_cap_status || 'Idle';
+    if (s.fingers) {
+      for (const f of FINGER_DEFS) {
+        const v = Math.max(0, Math.min(1, s.fingers[f.key] || 0));
+        const pct = Math.round(v * 100);
+        const fe = fingerEls[f.key];
+        fe.val.textContent = `${pct}%`;
+        fe.bar.style.width = `${pct}%`;
+        fe.box.style.borderColor = pct >= 25 ? f.color : '';
+        fe.box.style.background = pct >= 25 ? 'rgba(56,189,248,0.10)' : '';
+      }
+    }
     for (let i = 0; i < 16; i++) {
       const raw = s.attiny_cap_raw[i] || 0;
       const base = (s.attiny_cap_base && s.attiny_cap_base[i]) || 0;

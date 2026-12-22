@@ -27,6 +27,12 @@ launch_visualizer.bat
 *.o
 *.asc
 *.rpt
+firmware/attiny1617/*.bin
+firmware/nrf52832/*.bin
+firmware/nrf52832/nrf_hook.s
+firmware/samg55/*.bin
+firmware/samg55/blhook.s
+firmware/samg55/hook.s
 *watchmanv3_*.bin
 *attiny1617_factory*.bin
 *attiny1617_captured*.bin

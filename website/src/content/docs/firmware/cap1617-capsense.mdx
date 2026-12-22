@@ -32,16 +32,25 @@ Why differential CVD excels on a battery-powered VR controller:
 
 ---
 
-## 2. All 16 Scanned Handle Electrodes
+## 2. All 16 Scanned Handle Electrodes (Hardware-Verified Map)
 
-`CAP1617v1` scans every available I/O pin on the 24-VQFN `ATtiny1617` **without ever touching `PA0` (UPDI), `PA1` (TXD), `PA2` (RXD), or `PB3` (`BOOT_EN`)**:
+`CAP1617v1` scans every available I/O pin on the 24-VQFN `ATtiny1617` **without ever touching `PA0` (UPDI), `PA1` (TXD), `PA2` (RXD), or `PB3` (`BOOT_EN`)**. Empirical finger-sweep and button-press testing on live `SWORD_MB_R_DVT2` silicon (with `cfg_guard = 1` floating-neighbor mode, `0.3–1.8` count RMS noise) mapped every active electrode:
 
-| Channel | Pin | Hardware Engine | `MUXPOS` | Mode |
-|---:|---|---|---:|---|
-| `CH0..CH4` | `PA3, PA4, PA5, PA6, PA7` | `ADC0` (`0x0600`) | `AIN3..AIN7` | Differential CVD |
-| `CH5..CH8` | `PB5, PB4, PB1, PB0` | `ADC0` (`0x0600`) | `AIN8..AIN11` | Differential CVD |
-| `CH9..CH14` | `PC0, PC1, PC2, PC3, PC4, PC5` | `ADC1` (`0x0640`) | `AIN6..AIN11` | Differential CVD |
-| `CH15` | `PB2` | `10 MHz` CPU Loop | Digital I/O | High-speed RC charge-time sensor |
+| Channel | Pin | Hardware Engine | Resting pF | Peak Δ (Floating Guard) | Verified Physical Sensor |
+|---:|---|---|---:|---:|---|
+| `CH0` | `PA3` | `ADC0 AIN3` | `~3 pF` | `0` | Unused / NC |
+| **`CH1`** | **`PA4`** | **`ADC0 AIN4`** | **`22.7 pF`** | **`+375`** | **Index Finger / Trigger Capacitive Touch** |
+| `CH2` | `PA5` | `ADC0 AIN5` | `25.8 pF` | `+5` | Internal trace / shield (couples to `CH1`/`CH3`) |
+| `CH3` | `PA6` | `ADC0 AIN6` | `16.9 pF` | `+6` | Internal trace / shield (couples to `CH2`/`CH4`) |
+| **`CH4`** | **`PA7`** | **`ADC0 AIN7`** | **`30.8 pF`** | **`+47`** | **Menu Button Capacitive Touch** |
+| **`CH5`** | **`PB5`** | **`ADC0 AIN8`** | **`12.7 pF`** | **`+86`** | **Pinky Finger** *(paired with `CH8` & `CH14`)* |
+| **`CH6`** | **`PB4`** | **`ADC0 AIN9`** | **`15.1 pF`** | **`+672`** | **Middle Finger / Side Grip Capacitive Touch** |
+| **`CH7`** | **`PB1`** | **`ADC0 AIN10`** | **`33.9 pF`** | **`+42`** | **System Button Capacitive Touch** |
+| **`CH8`** | **`PB0`** | **`ADC0 AIN11`** | **`19.2 pF`** | **`+75`** | **Pinky Finger** *(paired with `CH5` & `CH14`)* |
+| **`CH9..CH13`** | **`PC0..PC4`** | **`ADC1 AIN6..10`** | **`15.3–17.2 pF`** | **`+58..+92`** | **Ring Finger (5-segment analog curl strip)** |
+| **`CH14`** | **`PC5`** | **`ADC1 AIN11`** | **`14.2 pF`** | **`+52`** | **Lower Pinky / Palm Edge** (`2.25×` boost in floating guard) |
+| `CH15` | `PB2` | `10 MHz` RC Loop | — | `0` | Unused / tied HIGH |
+| *(Thumb)* | `SPI1 PA28` | Cirque `1CA037` | 8×8 AFE | Digital + raw `Z` | **Thumb Capacitive Trackpad** (`MI_02` bit 20) |
 
 ---
 

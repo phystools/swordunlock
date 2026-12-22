@@ -67,7 +67,7 @@ class FirmwareProfile:
         }
 
 
-def send_cli_chunked(h3: int, cmd: str, wait_s: float = 0.25, chunk_size: int = 16) -> str:
+def send_cli_chunked(h3: int, cmd: str, wait_s: float = 0.25, chunk_size: int = 8) -> str:
     """Firmware-safe chunked MI_03 CLI transport (prevents TX buffer overlap on 2018-11-09)."""
     read_packets(h3, 0.025)
     raw = (cmd + "\r").encode("ascii", "ignore")
@@ -75,7 +75,7 @@ def send_cli_chunked(h3: int, cmd: str, wait_s: float = 0.25, chunk_size: int = 
         ch = raw[i : i + chunk_size]
         write_report(h3, bytes([0x76, len(ch)]) + ch)
         if i + chunk_size < len(raw):
-            time.sleep(0.014)
+            time.sleep(0.032)
     deadline = time.perf_counter() + wait_s
     chunks: list[bytes] = []
     while time.perf_counter() < deadline:
@@ -177,9 +177,10 @@ class SwordFirmwareBridge:
             for pin in ("PA0", "PA1", "PA23"):
                 send_cli_chunked(h3, f"set_gpio_mode {pin} none out", 0.2)
             self._gpio_led_init_done = True
-        r_lvl = "high" if r >= 0x40 else "low"
-        g_lvl = "high" if g >= 0x40 else "low"
-        b_lvl = "high" if b >= 0x40 else "low"
+        # Sword RGB LEDs on PA0(R)/PA1(G)/PA23(B) are active-LOW (low=ON, high=OFF).
+        r_lvl = "low" if r >= 0x40 else "high"
+        g_lvl = "low" if g >= 0x40 else "high"
+        b_lvl = "low" if b >= 0x40 else "high"
         send_cli_chunked(h3, f"set_gpio_level PA0 {r_lvl}", 0.18)
         send_cli_chunked(h3, f"set_gpio_level PA1 {g_lvl}", 0.18)
         send_cli_chunked(h3, f"set_gpio_level PA23 {b_lvl}", 0.18)
@@ -296,6 +297,7 @@ class TelemetryBridgeBroadcaster:
                 "pad_xy": [snap.get("pad_x", 0), snap.get("pad_y", 0)],
                 "battery_pct": snap.get("battery", {}).get("charge_state", 0),
                 "battery_mv": snap.get("battery", {}).get("voltage_mv", 0),
+                "fingers": snap.get("fingers", {}),
             }
             try:
                 self._sock.sendto(json.dumps(payload).encode("utf-8"), ("127.0.0.1", self.udp_port))
@@ -312,6 +314,27 @@ class TelemetryBridgeBroadcaster:
                 self._sock.sendto(encode_osc("/sword/quat", float(q[0]), float(q[1]), float(q[2]), float(q[3])), ("127.0.0.1", self.osc_port))
                 self._sock.sendto(encode_osc("/sword/euler", float(e[0]), float(e[1]), float(e[2])), ("127.0.0.1", self.osc_port))
                 self._sock.sendto(encode_osc("/sword/input", bm, px, py), ("127.0.0.1", self.osc_port))
+                fg = snap.get("fingers") or {}
+                if fg:
+                    self._sock.sendto(
+                        encode_osc(
+                            "/sword/fingers",
+                            float(fg.get("thumb", 0.0)),
+                            float(fg.get("index", 0.0)),
+                            float(fg.get("middle", 0.0)),
+                            float(fg.get("ring", 0.0)),
+                            float(fg.get("pinky", 0.0)),
+                        ),
+                        ("127.0.0.1", self.osc_port),
+                    )
+                    self._sock.sendto(
+                        encode_osc(
+                            "/sword/cap_buttons",
+                            1 if fg.get("cap_menu", 0.0) >= 0.45 else 0,
+                            1 if fg.get("cap_sys", 0.0) >= 0.45 else 0,
+                        ),
+                        ("127.0.0.1", self.osc_port),
+                    )
                 self.packets_sent += 1
             except OSError:
                 pass

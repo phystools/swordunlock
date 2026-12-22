@@ -28,35 +28,70 @@ from talk_debug_shell import decode_pkts, open_rw, read_packets, write_report
 
 APP_BIN = REPO / "firmware" / "attiny1617" / "attiny1617_capsense_64p.bin"
 CH_NAMES = [
-    "PA3(Y0)", "PA4(X0)", "PA5(X1)", "PA6(X2)", "PA7(X3)",
-    "PB5(X12)", "PB4(X13)", "PB1(X4)", "PB0(X5)",
-    "PC0(X6)", "PC1(X7)", "PC2(X8)", "PC3(X9)", "PC4(X10)", "PC5(X11)",
-    "PB2(RC)",
+    "PA3(NC)", "PA4(Idx/Trig)", "PA5(Trace)", "PA6(Trace)", "PA7(MenuCap)",
+    "PB5(Pinky)", "PB4(Mid/Grip)", "PB1(SysCap)", "PB0(Pinky)",
+    "PC0(Ring1)", "PC1(Ring2)", "PC2(Ring3)", "PC3(Ring4)", "PC4(Ring5)", "PC5(PnkEdge)",
+    "PB2(NC)",
 ]
 
 
 def send_one(h3: int, cmd: str, wait: float = 0.14) -> str:
-    read_packets(h3, 0.012)
+    read_packets(h3, 0.008)
     raw = (cmd + "\r").encode("ascii")
-    write_report(h3, bytes([0x76, len(raw)]) + raw)
-    time.sleep(wait)
-    return decode_pkts(read_packets(h3, 0.12))
+    # 2018-11-09 MI_03 CLI overlaps RX chunks if >8B or <30ms apart -> chunk safely at 8B!
+    for i in range(0, len(raw), 8):
+        ch = raw[i : i + 8]
+        write_report(h3, bytes([0x76, len(ch)]) + ch)
+        if i + 8 < len(raw):
+            time.sleep(0.032)
+    # Wait for CLI '#' prompt (early-exits immediately once reply finishes!)
+    deadline = time.monotonic() + max(wait + 0.12, 0.18)
+    chunks: list[bytes] = []
+    if wait > 0.028:
+        time.sleep(min(wait, 0.032))
+    while time.monotonic() < deadline:
+        pkts = read_packets(h3, 0.015)
+        if pkts:
+            chunks.extend(pkts)
+            txt = decode_pkts(chunks)
+            if txt.rstrip().endswith("#"):
+                return txt
+    return decode_pkts(chunks)
+
+
+def _extract_cafe_mbox(out: str) -> tuple[bytes | None, int, int]:
+    m_mb = re.search(r"mbox=(\d+)->(\d+)", out)
+    mb0 = int(m_mb.group(1)) if m_mb else -1
+    mb1 = int(m_mb.group(2)) if m_mb else -1
+    m1 = re.search(r"rx\[0\.\.31\]:((?:\s+[0-9a-f]{2})+)", out)
+    m2 = re.search(r"rx\[32\.\.63\]:((?:\s+[0-9a-f]{2})+)", out)
+    if m1 and m2:
+        raw = bytes.fromhex((m1.group(1) + m2.group(1)).replace(" ", ""))
+        idx = raw.find(b"\xca\xfe")
+        if idx != -1 and idx + 48 <= len(raw):
+            return raw[idx : idx + 48], mb0, mb1
+    return None, mb0, mb1
+
+
+def _extract_cafe(out: str) -> bytes | None:
+    b, _, _ = _extract_cafe_mbox(out)
+    return b
 
 
 def rf_xfer(h3: int, sub: int, a1: int = 0, a2: int = 0, extra_wait: float = 0.04) -> bytes | None:
-    send_one(h3, f"audio rf {sub} {a1} {a2}", 0.10 + extra_wait)
-    for _ in range(3):
-        out = send_one(h3, "audio rf 15 0 0", 0.14)
-        m1 = re.search(r"rx\[0\.\.31\]:((?:\s+[0-9a-f]{2})+)", out)
-        m2 = re.search(r"rx\[32\.\.63\]:((?:\s+[0-9a-f]{2})+)", out)
-        if m1 and m2:
-            raw = bytes.fromhex((m1.group(1) + m2.group(1)).replace(" ", ""))
-            idx = raw.find(b"\xca\xfe")
-            if idx != -1 and idx + 48 <= len(raw):
-                b = raw[idx : idx + 48]
-                if sub == 15 or b[2] == sub:
-                    return b
-        time.sleep(0.08)
+    out0 = send_one(h3, f"audio rf {sub} {a1} {a2}", 0.035 + extra_wait)
+    b0, mb0, mb1 = _extract_cafe_mbox(out0)
+    fresh = (mb0 < 0) or (mb1 > mb0)
+    if b0 and (sub == 15 or (fresh and b0[2] == sub and (sub not in (12, 20) or (b0[3] == a1 and (a1 >= 0x80 or b0[4] == a2))))):
+        return b0
+    target_mb = mb0 if mb0 >= 0 else -1
+    for _ in range(5):
+        out = send_one(h3, "audio rf 15 0 0", 0.045 + extra_wait)
+        b, _, mb_now = _extract_cafe_mbox(out)
+        fresh = (target_mb < 0) or (mb_now > target_mb)
+        if b and (sub == 15 or (fresh and b[2] == sub and (sub not in (12, 20) or (b[3] == a1 and (a1 >= 0x80 or b[4] == a2))))):
+            return b
+        time.sleep(0.03)
     return None
 
 
@@ -78,20 +113,85 @@ def load_cap_byte(h3: int, idx: int, val: int) -> bool:
     return False
 
 
+def read_flash_page64(h3: int, byte_addr: int) -> bytes | None:
+    """Host-verified 64-byte readback via two fresh sub=20 a1=0x81 transfers (mbox-guarded)."""
+    out_bytes = bytearray()
+    for half in (0, 32):
+        wa = (byte_addr + half) // 2
+        if not (load_cap_byte(h3, 0xFE, wa & 0xFF) and load_cap_byte(h3, 0xFF, wa >> 8)):
+            return None
+        got_half: bytes | None = None
+        for _ in range(3):
+            out0 = send_one(h3, "audio rf 20 129 0", 0.04)
+            b, mb0, mb1 = _extract_cafe_mbox(out0)
+            if not (b and mb1 > mb0 and b[2] == 20 and b[3] == 0x81):
+                time.sleep(0.05)
+                for _ in range(5):
+                    out = send_one(h3, "audio rf 15 0 0", 0.04)
+                    b, _, mb_now = _extract_cafe_mbox(out)
+                    if b and (mb0 < 0 or mb_now > mb0) and b[2] == 20 and b[3] == 0x81:
+                        break
+                    time.sleep(0.03)
+            if b and b[2] == 20 and b[3] == 0x81 and b[4] == 0 and b[5] == 32:
+                got_half = b[8:40]
+                break
+            hw_uart_reliable(h3, b"\x20")
+            hw_uart_reliable(h3, b"\x50\x20")
+        if got_half is None:
+            return None
+        out_bytes.extend(got_half)
+    return bytes(out_bytes)
+
+
 def stk_prog_page64(h3: int, byte_addr: int, page: bytes) -> bool:
     assert byte_addr >= 0x0800 and (byte_addr % 64) == 0 and len(page) == 64
     waddr = byte_addr // 2
     lo, hi = waddr & 0xFF, (waddr >> 8) & 0xFF
-    for i, v in enumerate(page):
-        if not load_cap_byte(h3, i, v):
+    dirty_indices = list(range(64))
+    for attempt in range(8):
+        for i in dirty_indices:
+            if not load_cap_byte(h3, i, page[i]):
+                print(f"    [load_cap_byte failed at idx={i}]", flush=True)
+                return False
+        if not (load_cap_byte(h3, 0xFE, lo) and load_cap_byte(h3, 0xFF, hi)):
+            print(f"    [load waddr failed 0x{waddr:04x}]", flush=True)
             return False
-    if not (load_cap_byte(h3, 0xFE, lo) and load_cap_byte(h3, 0xFF, hi)):
-        return False
-    for attempt in range(3):
-        b = rf_xfer(h3, 20, 0x80, 0, 0.08)
-        if b and b[2] == 20 and b[4] == 0 and b[5] == 64:
-            return True
-        time.sleep(0.05)
+        out0 = send_one(h3, "audio rf 20 128 0", 0.04)
+        b, mb0, mb1 = _extract_cafe_mbox(out0)
+        if not (b and mb1 > mb0 and b[2] == 20 and b[3] == 0x80):
+            time.sleep(0.11)
+            for _ in range(5):
+                out = send_one(h3, "audio rf 15 0 0", 0.04)
+                b, _, mb_now = _extract_cafe_mbox(out)
+                if b and (mb0 < 0 or mb_now > mb0) and b[2] == 20 and b[3] == 0x80:
+                    break
+                time.sleep(0.05)
+        if b and b[2] == 20 and b[3] == 0x80 and b[4] == 0 and b[5] == 64:
+            # STRICT HOST-SIDE VERIFY: read back all 64 bytes directly to host and compare to page!
+            rb = read_flash_page64(h3, byte_addr)
+            if rb == page:
+                return True
+            if rb is not None:
+                dirty_indices = [i for i in range(64) if rb[i] != page[i]]
+                diffs = [(i, page[i], rb[i]) for i in dirty_indices]
+                print(f"    [host verify mismatch @0x{byte_addr:04x} attempt {attempt+1}]: {diffs[:4]} (patching {len(dirty_indices)}B)", flush=True)
+            else:
+                dirty_indices = list(range(64))
+                print(f"    [host verify read_err @0x{byte_addr:04x} attempt {attempt+1}]", flush=True)
+        else:
+            st = b[4] if b else -1
+            mt = b[5] if b else -1
+            print(
+                f"    [attempt {attempt+1} @0x{byte_addr:04x}] status={st} matched={mt} rx={b[8:20].hex(' ') if b else None}",
+                flush=True,
+            )
+            # Re-sync STK500v1 cleanly and keep existing CAP_SRAM bytes (just re-send waddr + 0x80!)
+            dirty_indices = []
+            for _ in range(3):
+                hw_uart_reliable(h3, b"\x20")
+                if hw_uart_reliable(h3, b"\x50\x20") == b"\x14\x10\xa5":
+                    break
+        time.sleep(0.08)
     return False
 
 
@@ -100,22 +200,26 @@ def enter_bootloader(h3: int) -> bool:
     if e and e[12 + 24] > 10:
         print(f"ERROR: P0.24 is busy streaming (edges/6ms={e[12+24]}). Power-cycle battery once first!", flush=True)
         return False
-    id_rx = hw_uart_reliable(h3, b"?")
-    if b"CAP1617" in id_rx:
-        print("  CAP1617v1 active -> holding P0.08 (PB3) LOW 120ms to enter factory STK500v1...", flush=True)
-        rf_xfer(h3, 5, 8, 120, 0.16)
-        time.sleep(0.08)
-    else:
-        rf_xfer(h3, 5, 8, 60, 0.10)
-        time.sleep(0.05)
+    # First check if already in factory STK500v1 (50 20 is ignored cleanly by CAP1617v1!)
+    for _ in range(2):
+        r = hw_uart_reliable(h3, b"\x50\x20")
+        if r == b"\x14\x10\xa5":
+            sig = hw_uart_reliable(h3, b"\x75\x20")
+            print(f"  STK500v1 SYNC OK (already in bootloader)! Signature: {sig.hex(' ')}", flush=True)
+            if sig == b"\x14\x1e\x94\x20\x10\xa5":
+                return True
+    print("  Holding P0.08 (PB3) LOW 200ms to enter factory STK500v1...", flush=True)
+    rf_xfer(h3, 5, 8, 200, 0.24)
+    time.sleep(0.08)
     rf_xfer(h3, 13, 0, 0, 0.03)
     for _ in range(4):
-        if hw_uart_reliable(h3, b"\x50\x20") == b"\x14\x10\xa5":
+        r = hw_uart_reliable(h3, b"\x50\x20")
+        if r == b"\x14\x10\xa5":
             sig = hw_uart_reliable(h3, b"\x75\x20")
             print(f"  STK500v1 SYNC OK! Signature: {sig.hex(' ')}", flush=True)
             if sig == b"\x14\x1e\x94\x20\x10\xa5":
                 return True
-        hw_uart_reliable(h3, b"\x00")
+        hw_uart_reliable(h3, b"\x20")
     return False
 
 
@@ -160,14 +264,26 @@ def main() -> int:
                 return 1
             n_pages = len(img) // 64
             t0 = time.monotonic()
+            reprogrammed = 0
             for pg in range(n_pages):
                 addr = 0x0800 + pg * 64
-                if not stk_prog_page64(h3, addr, img[pg * 64 : (pg + 1) * 64]):
+                want = img[pg * 64 : (pg + 1) * 64]
+                existing = read_flash_page64(h3, addr)
+                if existing == want:
+                    print(
+                        f"  Page {pg+1:2d}/{n_pages} (0x{addr:04x}..0x{addr+63:04x}) already exact (64/64 host-verified, {time.monotonic()-t0:.1f}s)",
+                        flush=True,
+                    )
+                    continue
+                if not stk_prog_page64(h3, addr, want):
                     print(f"ABORT: Page {pg} @0x{addr:04x} failed!", flush=True)
                     return 1
-                if (pg + 1) % 8 == 0 or pg == n_pages - 1:
-                    print(f"  Verified {pg+1}/{n_pages} pages (0x{addr+64:04x}, 64/64 bit-exact)...", flush=True)
-            print(f"Flashed {len(img)} B in {time.monotonic()-t0:.2f}s! Exiting bootloader...", flush=True)
+                reprogrammed += 1
+                print(
+                    f"  Flashed  {pg+1:2d}/{n_pages} (0x{addr:04x}..0x{addr+63:04x}, 64/64 host-verified, {time.monotonic()-t0:.1f}s)",
+                    flush=True,
+                )
+            print(f"All {len(img)} B ({reprogrammed} updated) host-verified in {time.monotonic()-t0:.2f}s! Exiting bootloader...", flush=True)
             hw_uart_reliable(h3, b"\x51\x20")
             time.sleep(0.15)
 

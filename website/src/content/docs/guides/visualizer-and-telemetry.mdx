@@ -16,7 +16,7 @@ python host/visualizer/sword_visualizer.py
 | Panel | Transport / Source | Update Rate | What It Shows &amp; Controls |
 |---|---|---:|---|
 | **3D Orientation Viewport &amp; Oscilloscope** | `MI_00` (`0x20`) `MPU-6500` IMU | **`1,000 Hz`** (`±16 G`, `±2000 dps`) | Real-time Mahony AHRS quaternion fusion, 3-axis accelerometer &amp; gyro traces, zero-drop sample counter |
-| **ATtiny1617 16-Ch Finger Capsense** | `MI_03 -> capscan -> nrfscan -> CAP1617v1` | Polled live | All 16 raw handle electrodes (`PA3..7`, `PB5/4/1/0`, `PC0..5`, `PB2 RC`) with baseline zeroing &amp; live delta bars |
+| **ATtiny1617 16-Ch Finger Capsense &amp; 5-Finger Curl** | `MI_03 -> capscan -> nrfscan -> CAP1617v1` | **`~8 Hz`** live | 5 live analog finger curl bars (`Thumb`, `Index`, `Middle`, `Ring`, `Pinky`, `0–100%`), `Menu`/`System` cap-touch gauges, floating/grounded guard toggle, and all 16 raw electrode tiles |
 | **Cirque `1CA037` 8&times;8 Heatmap** | `MI_03` `trackpad raw` + `166 Hz` Z | **`~9.3 Hz`** matrix / **`166.7 Hz`** Z | Complete 64-electrode signed mutual-capacitance thumbpad image, multi-touch peak detection, and hover Z plotter |
 | **Lattice `iCE40HX8K` FPGA Direct Tap** | `MI_00` Feature `0x0A` / `0x0B` | On-demand / polled | Clickable `FG1..FG9` GPIO matrix (`FG3` Cirque Reset labeled), 24-ch optical photodiode masks (`0x42..0x47`), `48 MHz` &amp; `0x7F` clocks |
 | **MI_02 64-Byte Live Hex Heatmap** | `MI_02` (`65 B`) HID Input | Real-time | All 5 decoded buttons, trackpad X/Y, live byte-change highlighter, diff logger, and Feature `0x8F` haptics synthesizer |
@@ -29,8 +29,8 @@ python host/visualizer/sword_visualizer.py
 
 `host/swordunlock/sword_fw_bridge.py` automatically detects whether your Pimax Sword is running `2018-05-18`, `2018-06-05`, or `2018-11-09` firmware, normalizes LED/battery/CLI differences behind one canonical API, and broadcasts live `60 Hz` telemetry to external apps (VRChat, custom Unity/Godot/OpenVR bridges, or Python scripts):
 
-- **Canonical UDP JSON:** `127.0.0.1:9001` (quaternion, IMU accel/gyro, all 5 buttons, trackpad X/Y/Z, battery mV/SOC/temp, and `ATtiny1617` 16-ch finger deltas).
-- **OSC 1.0 Stream:** `127.0.0.1:9000` (`/sword/imu`, `/sword/buttons`, `/sword/trackpad`, `/sword/capsense`, `/sword/battery`).
+- **Canonical UDP JSON:** `127.0.0.1:9001` (quaternion, IMU accel/gyro, all 5 buttons, trackpad X/Y, battery mV/SOC, and normalized `fingers`: `thumb`, `index`, `middle`, `ring`, `pinky`, `cap_menu`, `cap_sys`).
+- **OSC 1.0 Stream:** `127.0.0.1:9000` (`/sword/quat`, `/sword/euler`, `/sword/input`, `/sword/fingers` `[thumb, index, middle, ring, pinky]`, `/sword/cap_buttons` `[menu_touch, sys_touch]`).
 
 ---
 
