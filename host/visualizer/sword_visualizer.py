@@ -18,6 +18,7 @@ import re
 import struct
 import threading
 import time
+import zlib
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -60,26 +61,103 @@ BLOCKED_CMD_PREFIXES = (
 )
 
 
+# Default verified Right Sword (SWORD_MB_R_DVT2) IMU-to-OpenVR rotation vectors (overridden live from onboard Watchman JSON)
+DEFAULT_IMU_PLUS_X = [-0.21935553751947223, -0.10911204939182584, 0.9695244382583178]
+DEFAULT_IMU_PLUS_Z = [0.9756391774945007, -0.02111220658916535, 0.21836305462256833]
+
+
+def _vec_norm(v: list[float]) -> list[float]:
+    m = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    return [v[0] / m, v[1] / m, v[2] / m] if m > 1e-9 else [0.0, 0.0, 0.0]
+
+
+def _vec_cross(a: list[float], b: list[float]) -> list[float]:
+    return [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+
+
+def build_imu_rot_cols(plus_x: list[float], plus_z: list[float]) -> tuple[list[float], list[float], list[float]]:
+    """Build orthonormal R_imu_to_ctrl columns (v_ctrl = ax*px + ay*py + az*pz) from Watchman config JSON."""
+    px = _vec_norm([float(x) for x in plus_x])
+    pz0 = _vec_norm([float(x) for x in plus_z])
+    py = _vec_norm(_vec_cross(pz0, px))
+    pz = _vec_norm(_vec_cross(px, py))
+    return px, py, pz
+
+
+def read_onboard_watchman_config(h0_feat: int) -> dict[str, Any] | None:
+    """Read the connected controller's own factory Watchman JSON via MI_00 Feature 0x10/0x11."""
+    if h0_feat == INVALID_HANDLE_VALUE:
+        return None
+    r10 = None
+    for _ in range(5):
+        r10 = get_feature(h0_feat, 0x10, 64)
+        if r10 is not None:
+            break
+        time.sleep(0.01)
+    if r10 is None:
+        return None
+    time.sleep(0.015)
+    out = bytearray()
+    for step in range(512):
+        r11 = None
+        for _ in range(5):
+            r11 = get_feature(h0_feat, 0x11, 64)
+            if r11 is not None:
+                break
+            time.sleep(0.008)
+        if r11 is None:
+            return None
+        if r11[0] != 0x11:
+            if step == 0:
+                time.sleep(0.01)
+                continue
+            return None
+        n = r11[1]
+        if n == 0:
+            break
+        out.extend(r11[2 : 2 + n])
+        time.sleep(0.003)
+    if not out:
+        return None
+    try:
+        return json.loads(zlib.decompress(bytes(out)).decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+
+
+def parse_imu_cal(cfg: dict[str, Any] | None) -> dict[str, Any]:
+    imu = (cfg or {}).get("imu", {})
+    px = imu.get("plus_x", DEFAULT_IMU_PLUS_X)
+    pz = imu.get("plus_z", DEFAULT_IMU_PLUS_Z)
+    return {
+        "acc_bias": imu.get("acc_bias", [0.0, 0.0, 0.0]),
+        "acc_scale": imu.get("acc_scale", [1.0, 1.0, 1.0]),
+        "gyro_bias": imu.get("gyro_bias", [0.0, 0.0, 0.0]),
+        "rot_cols": build_imu_rot_cols(px, pz),
+        "role": (cfg or {}).get("tracked_controller_role", "right_hand"),
+        "model": (cfg or {}).get("model_number", "Pimax Sword"),
+    }
+
+
 def load_imu_cal() -> dict[str, Any]:
     try:
         cfg = json.loads((BASE_DIR / "sword_config.json").read_text(encoding="utf-8"))
-        imu = cfg.get("imu", {})
-        return {
-            "acc_bias": imu.get("acc_bias", [0.0, 0.0, 0.0]),
-            "acc_scale": imu.get("acc_scale", [1.0, 1.0, 1.0]),
-            "gyro_bias": imu.get("gyro_bias", [0.0, 0.0, 0.0]),
-        }
+        return parse_imu_cal(cfg)
     except Exception:
-        return {"acc_bias": [0.0, 0.0, 0.0], "acc_scale": [1.0, 1.0, 1.0], "gyro_bias": [0.0, 0.0, 0.0]}
+        return parse_imu_cal(None)
 
 
 class MahonyAHRS:
-    """Lightweight 1000 Hz 6-DOF Mahony quaternion filter (accel + gyro)."""
+    """Lightweight 1000 Hz 6-DOF Mahony quaternion filter in OpenVR +Y-up / -Z-forward controller frame."""
 
-    def __init__(self, kp: float = 1.6, ki: float = 0.02) -> None:
+    def __init__(self, kp: float = 1.8, ki: float = 0.02) -> None:
         self.kp = kp
         self.ki = ki
-        self.q = [1.0, 0.0, 0.0, 0.0]  # w, x, y, z
+        self.q = [1.0, 0.0, 0.0, 0.0]  # w, x, y, z (body -> OpenVR world, +Y up)
         self.e_int = [0.0, 0.0, 0.0]
         self.yaw_offset = 0.0
 
@@ -93,10 +171,10 @@ class MahonyAHRS:
             ax *= inv
             ay *= inv
             az *= inv
-            # Estimated direction of gravity in sensor frame
-            vx = 2.0 * (qx * qz - qw * qy)
-            vy = 2.0 * (qw * qx + qy * qz)
-            vz = qw * qw - qx * qx - qy * qy + qz * qz
+            # Estimated world UP (+Y) expressed in body frame = row 1 of R(q)
+            vx = 2.0 * (qx * qy + qw * qz)
+            vy = 1.0 - 2.0 * (qx * qx + qz * qz)
+            vz = 2.0 * (qy * qz - qw * qx)
             ex = ay * vz - az * vy
             ey = az * vx - ax * vz
             ez = ax * vy - ay * vx
@@ -125,17 +203,33 @@ class MahonyAHRS:
             invq = 1.0 / qnorm
             self.q = [qw * invq, qx * invq, qy * invq, qz * invq]
 
-    def euler_deg(self) -> tuple[float, float, float]:
+    def display_quat(self) -> list[float]:
+        """Return quaternion with yaw_offset removed about world +Y."""
         w, x, y, z = self.q
-        roll = math.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
-        sinp = max(-1.0, min(1.0, 2.0 * (w * y - z * x)))
+        if abs(self.yaw_offset) < 1e-6:
+            return [w, x, y, z]
+        hy = -0.5 * self.yaw_offset
+        cy, sy = math.cos(hy), math.sin(hy)
+        # Left-multiply by q_yaw = [cy, 0, sy, 0]
+        return [
+            cy * w - sy * y,
+            cy * x + sy * z,
+            cy * y + sy * w,
+            cy * z - sy * x,
+        ]
+
+    def euler_deg(self) -> tuple[float, float, float]:
+        """Return (roll_deg, pitch_deg, yaw_deg) in OpenVR +Y-up / -Z-forward frame."""
+        w, x, y, z = self.display_quat()
+        sinp = max(-1.0, min(1.0, 2.0 * (w * x - y * z)))
         pitch = math.asin(sinp)
-        yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)) - self.yaw_offset
-        return (math.degrees(roll), math.degrees(pitch), ((math.degrees(yaw) + 180.0) % 360.0) - 180.0)
+        yaw = math.atan2(2.0 * (w * y + x * z), 1.0 - 2.0 * (x * x + y * y))
+        roll = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (x * x + z * z))
+        return (math.degrees(roll), math.degrees(pitch), math.degrees(yaw))
 
     def zero_yaw(self) -> None:
         w, x, y, z = self.q
-        self.yaw_offset = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+        self.yaw_offset = math.atan2(2.0 * (w * y + x * z), 1.0 - 2.0 * (x * x + y * y))
 
 
 class SwordLiveState:
@@ -180,9 +274,10 @@ class SwordLiveState:
         self.mi02_log_path = BASE_DIR / "mi02_live_diff.log"
         self.mi02_log_path.write_text("# Live MI_02 byte-diff log\n", encoding="utf-8")
 
-        # Trackpad raw Z & 8x8 Cirque 1CA037 Rushmore 2D Matrix (optional MI_03 streams)
+        # Trackpad raw Z & 8x8 Cirque 1CA037 Rushmore 2D Matrix (live SRAM peek on 2018-11-09 or CLI on 2018-05-18)
         self.tp_stream_enabled = False
         self.tp_matrix_enabled = False
+        self.thumb_hover_enabled = True  # user-toggleable analog thumb hover via Cirque 8x8 capacitance
         self.tp_z = 0
         self.tp_touch_raw = 0
         self.tp_z_hist = collections.deque(maxlen=120)
@@ -266,10 +361,17 @@ class SwordLiveState:
             prof = self.bridge.detect(self.h3)
             # Restore physical green LED (uses PA0/PA1/PA23 GPIO bridge on 2018-11-09!)
             self.bridge.set_led_rgb(self.h3, self.led_hex)
+        # Read onboard Watchman JSON AFTER waking PM:0 (retry up to 3x so Left/Right IMU extrinsics always load!)
+        for _ in range(3):
+            onboard_cfg = read_onboard_watchman_config(self.h0_feat)
+            if onboard_cfg:
+                self.cal = parse_imu_cal(onboard_cfg)
+                break
+            time.sleep(0.15)
         self.refresh_battery()
         self.refresh_fpga(once_static=True)
         self.last_log = (
-            f"Connected to {prof.serial} | FW {prof.app_date[:10]} ({prof.app_ver_hex}) | "
+            f"Connected to {prof.serial} ({self.cal.get('role', '?')}) | FW {prof.app_date[:10]} ({prof.app_ver_hex}) | "
             f"HWID {prof.hwid} ({prof.board_name}) | Bridge Active"
         )
 
@@ -377,13 +479,21 @@ class SwordLiveState:
                     last_seq = seq
                     last_ts = ts
 
-                    # Convert to physical G & deg/s (and apply factory calibration)
-                    ax = (ax_r * acc_scale_lsb) * asc[0] - ab[0] / 9.80665
-                    ay = (ay_r * acc_scale_lsb) * asc[1] - ab[1] / 9.80665
-                    az = (az_r * acc_scale_lsb) * asc[2] - ab[2] / 9.80665
-                    gx_d = gx_r * gyr_scale_lsb - math.degrees(gb[0])
-                    gy_d = gy_r * gyr_scale_lsb - math.degrees(gb[1])
-                    gz_d = gz_r * gyr_scale_lsb - math.degrees(gb[2])
+                    # Convert to physical G & deg/s in raw IMU frame, then rotate via factory R_imu_to_ctrl into OpenVR (+Y up, -Z fwd)
+                    ax_i = (ax_r * acc_scale_lsb) * asc[0] - ab[0] / 9.80665
+                    ay_i = (ay_r * acc_scale_lsb) * asc[1] - ab[1] / 9.80665
+                    az_i = (az_r * acc_scale_lsb) * asc[2] - ab[2] / 9.80665
+                    gx_i = gx_r * gyr_scale_lsb - math.degrees(gb[0])
+                    gy_i = gy_r * gyr_scale_lsb - math.degrees(gb[1])
+                    gz_i = gz_r * gyr_scale_lsb - math.degrees(gb[2])
+
+                    px, py, pz = self.cal["rot_cols"]
+                    ax = px[0] * ax_i + py[0] * ay_i + pz[0] * az_i
+                    ay = px[1] * ax_i + py[1] * ay_i + pz[1] * az_i
+                    az = px[2] * ax_i + py[2] * ay_i + pz[2] * az_i
+                    gx_d = px[0] * gx_i + py[0] * gy_i + pz[0] * gz_i
+                    gy_d = px[1] * gx_i + py[1] * gy_i + pz[1] * gz_i
+                    gz_d = px[2] * gx_i + py[2] * gy_i + pz[2] * gz_i
 
                     self.ahrs.update(
                         math.radians(gx_d), math.radians(gy_d), math.radians(gz_d),
@@ -476,7 +586,11 @@ class SwordLiveState:
                     if ptype == 0x01:
                         self.btn_mask = struct.unpack_from("<I", p, 8)[0]
                         self.trig_byte = p[12]
-                        self.pad_x, self.pad_y = struct.unpack_from("<hh", p, 20)
+                        raw_px, raw_py = struct.unpack_from("<hh", p, 20)
+                        # Hardware-verified 90 deg CW rotation of Cirque 1CA037 on Pimax Sword PCB:
+                        # TOP -> raw (-X), RIGHT -> raw (+Y) => X_phys = +raw_py, Y_phys = -raw_px
+                        self.pad_x = max(-32767, min(32767, raw_py))
+                        self.pad_y = max(-32767, min(32767, -raw_px))
                         # Check bytes 24..63 for any unexpected hidden sensor payload!
                         nz_hi = [(i, p[i]) for i in range(24, 64) if p[i] != 0]
                         if nz_hi:
@@ -492,12 +606,73 @@ class SwordLiveState:
             kernel32.CloseHandle(ev)
             kernel32.CloseHandle(h2)
 
+    def _poll_cirque_sram_once(self) -> bool:
+        """Read live 8x8 processed Cirque 1CA037 capacitance matrix (0x2001AEF4) on 2018-11-09 capscan."""
+        with self.mi03_lock:
+            out = self._attiny_rf_cmd("audio peek 0x2001aef4 32", 0.055)
+        words: list[int] = []
+        for line in out.splitlines():
+            m = re.match(r"^\s*2001a[ef][0-9a-f]{2}:\s+([0-9a-f\s]+)", line.strip(), re.IGNORECASE)
+            if m:
+                for tok in m.group(1).split():
+                    if len(tok) == 8:
+                        words.append(int(tok, 16))
+        if len(words) < 32:
+            return False
+        raw_grid: list[int] = []
+        for w in words[:32]:
+            lo, hi = struct.unpack("<hh", struct.pack("<I", w))
+            raw_grid.append(lo)
+            raw_grid.append(hi)
+        # Rotate 8x8 grid 90 deg CW to match physical controller orientation (TOP = row 0, RIGHT = col 7)
+        grid = [0] * 64
+        for r in range(8):
+            for c in range(8):
+                grid[c * 8 + (7 - r)] = raw_grid[r * 8 + c]
+        peaks = 0
+        for r in range(8):
+            for c in range(8):
+                v = grid[r * 8 + c]
+                if v >= 90:
+                    is_pk = True
+                    for dr in (-1, 0, 1):
+                        for dc in (-1, 0, 1):
+                            if dr == 0 and dc == 0:
+                                continue
+                            nr, nc = r + dr, c + dc
+                            if 0 <= nr < 8 and 0 <= nc < 8 and grid[nr * 8 + nc] > v:
+                                is_pk = False
+                                break
+                        if not is_pk:
+                            break
+                    if is_pk:
+                        peaks += 1
+        # Noise-gated positive capacitance integral over all 64 cells (0 at rest, rises smoothly on hover & touch)
+        hover_z = sum(v for v in grid if v > 35)
+        peak_v = max(grid)
+        with self.lock:
+            self.tp_matrix = grid
+            self.tp_matrix_frames += 1
+            self.tp_matrix_sum = sum(grid)
+            self.tp_matrix_max = peak_v
+            self.tp_matrix_peaks = peaks
+            self.tp_z = hover_z
+            self.tp_touch_raw = 1 if (self.btn_mask & 0x100000) else (2 if hover_z >= 60 else 0)
+            self.tp_lines += 1
+            self.tp_z_hist.append(hover_z)
+        return True
+
     def _mi03_bg_loop(self) -> None:
         buf_txt = ""
         mat_buf = ""
         last_gpio_poll = 0.0
+        cirque_div = 0
         while not self.stop_ev.is_set():
-            if self.tp_matrix_enabled:
+            want_cirque_sram = self.bridge.profile.is_20181109 and (
+                self.tp_matrix_enabled or self.tp_stream_enabled or self.thumb_hover_enabled
+            )
+
+            if self.tp_matrix_enabled and not self.bridge.profile.is_20181109:
                 with self.mi03_lock:
                     pkts = read_packets(self.h3, 0.04)
                 if pkts:
@@ -539,7 +714,7 @@ class SwordLiveState:
                         mat_buf = mat_buf[-2048:]
                 continue
 
-            if self.tp_stream_enabled:
+            if self.tp_stream_enabled and not self.bridge.profile.is_20181109:
                 with self.mi03_lock:
                     pkts = read_packets(self.h3, 0.04)
                 if pkts:
@@ -584,18 +759,24 @@ class SwordLiveState:
                         self.gpios[pin] = val
                 continue
 
-            if self.attiny_cap_enabled:
-                frame = self._poll_attiny_cap_once()
-                if frame is not None:
-                    seq, vals = frame
-                    with self.lock:
-                        self.attiny_cap_raw = vals
-                        if self.attiny_cap_frames == 0 or all(b == 0.0 for b in self.attiny_cap_base):
-                            self.attiny_cap_base = [float(v) for v in vals]
-                        self.attiny_cap_frames += 1
-                        self.attiny_cap_status = f"LIVE CAP1617v1 · seq={seq} · frames={self.attiny_cap_frames}"
-                else:
-                    time.sleep(0.15)
+            if self.attiny_cap_enabled or want_cirque_sram:
+                if self.attiny_cap_enabled:
+                    frame = self._poll_attiny_cap_once()
+                    if frame is not None:
+                        seq, vals = frame
+                        with self.lock:
+                            self.attiny_cap_raw = vals
+                            if self.attiny_cap_frames == 0 or all(b == 0.0 for b in self.attiny_cap_base):
+                                self.attiny_cap_base = [float(v) for v in vals]
+                            self.attiny_cap_frames += 1
+                            self.attiny_cap_status = f"LIVE CAP1617v1 · seq={seq} · frames={self.attiny_cap_frames}"
+                    else:
+                        time.sleep(0.1)
+                if want_cirque_sram:
+                    # Interleave Cirque 8x8 SRAM peek every cycle when matrix/Z active, or every 2nd cycle if only hover
+                    cirque_div += 1
+                    if (not self.attiny_cap_enabled) or self.tp_matrix_enabled or self.tp_stream_enabled or (cirque_div % 2 == 0):
+                        self._poll_cirque_sram_once()
                 continue
 
             time.sleep(0.05)
@@ -701,10 +882,11 @@ class SwordLiveState:
 
     def set_attiny_cap(self, enabled: bool) -> bool:
         if enabled:
-            if self.tp_stream_enabled:
-                self.set_trackpad_stream(False)
-            if self.tp_matrix_enabled:
-                self.set_trackpad_matrix(False)
+            if not self.bridge.profile.is_20181109:
+                if self.tp_stream_enabled:
+                    self.set_trackpad_stream(False)
+                if self.tp_matrix_enabled:
+                    self.set_trackpad_matrix(False)
             self.gpio_watch_enabled = False
             self._attiny_tx_primed = False
         self.attiny_cap_enabled = bool(enabled)
@@ -855,11 +1037,26 @@ class SwordLiveState:
             self.battery = info
         return info
 
+    def set_thumb_hover(self, enabled: bool) -> bool:
+        self.thumb_hover_enabled = bool(enabled)
+        with self.lock:
+            self.last_log = (
+                "Thumb Hover: ON (analog Cirque 1CA037 hover + touch)"
+                if self.thumb_hover_enabled
+                else "Thumb Hover: OFF (physical touch-only)"
+            )
+        return self.thumb_hover_enabled
+
     def set_trackpad_stream(self, enabled: bool) -> bool:
-        if enabled and not self.bridge.profile.has_tp_raw_shell:
+        if self.bridge.profile.is_20181109:
+            self.tp_stream_enabled = bool(enabled)
             with self.lock:
-                self.last_log = "Raw Z CLI disabled in 2018-11-09 (switch_official_fw.py --to 2018-05-18 restores it)"
-            return False
+                self.last_log = (
+                    "Cirque 1CA037 Raw Z SRAM peek ON (0x2001AEF4)"
+                    if self.tp_stream_enabled
+                    else "Cirque 1CA037 Raw Z OFF"
+                )
+            return self.tp_stream_enabled
         if enabled and self.tp_matrix_enabled:
             self.set_trackpad_matrix(False)
         with self.mi03_lock:
@@ -877,10 +1074,15 @@ class SwordLiveState:
         return self.tp_stream_enabled
 
     def set_trackpad_matrix(self, enabled: bool) -> bool:
-        if enabled and not self.bridge.profile.has_tp_raw_shell:
+        if self.bridge.profile.is_20181109:
+            self.tp_matrix_enabled = bool(enabled)
             with self.lock:
-                self.last_log = "8x8 Raw Matrix CLI disabled in 2018-11-09 (switch_official_fw.py --to 2018-05-18 restores it)"
-            return False
+                self.last_log = (
+                    "Cirque 1CA037 8x8 Processed Matrix SRAM peek ON (0x2001AEF4)"
+                    if self.tp_matrix_enabled
+                    else "Cirque 1CA037 8x8 Matrix OFF"
+                )
+            return self.tp_matrix_enabled
         if enabled and self.tp_stream_enabled:
             self.set_trackpad_stream(False)
         with self.mi03_lock:
@@ -929,7 +1131,16 @@ class SwordLiveState:
 
     def _compute_fingers_locked(self) -> dict[str, float]:
         """Compute normalized 0.0..1.0 finger curls + capacitive button touch from live ATtiny1617 + Cirque."""
-        thumb = 1.0 if (self.btn_mask & 0x100000) else 0.0
+        pad_click = bool(self.btn_mask & (1 << 18))
+        pad_touch = bool(self.btn_mask & (1 << 20))
+        if pad_click:
+            thumb = 1.0
+        elif pad_touch:
+            thumb = 0.85 if self.thumb_hover_enabled else 1.0
+        elif self.thumb_hover_enabled and self.tp_matrix_frames > 0:
+            thumb = round(max(0.0, min(0.78, (self.tp_z - 60.0) / 900.0)), 3)
+        else:
+            thumb = 0.0
         if self.attiny_cap_frames <= 0:
             return {"thumb": thumb, "index": 0.0, "middle": 0.0, "ring": 0.0, "pinky": 0.0, "cap_menu": 0.0, "cap_sys": 0.0}
         d = [self.attiny_cap_raw[i] - self.attiny_cap_base[i] for i in range(16)]
@@ -959,8 +1170,9 @@ class SwordLiveState:
                 "udp_bridge": self.broadcaster.enabled,
                 "osc_bridge": self.broadcaster.osc_enabled,
                 "bridge_pkts": self.broadcaster.packets_sent,
-                "quat": [round(x, 5) for x in self.ahrs.q],
+                "quat": [round(x, 5) for x in self.ahrs.display_quat()],
                 "euler": [round(roll, 1), round(pitch, 1), round(yaw, 1)],
+                "controller_role": self.cal.get("role", "right_hand"),
                 "acc_g": [round(x, 3) for x in self.acc_g],
                 "gyr_dps": [round(x, 1) for x in self.gyr_dps],
                 "acc_mag": round(self.acc_mag, 3),
@@ -981,6 +1193,7 @@ class SwordLiveState:
                 "mi02_diff_log": list(self.mi02_diff_log),
                 "tp_stream": self.tp_stream_enabled,
                 "tp_matrix_on": self.tp_matrix_enabled,
+                "thumb_hover": self.thumb_hover_enabled,
                 "tp_matrix": list(self.tp_matrix),
                 "tp_matrix_frames": self.tp_matrix_frames,
                 "tp_matrix_sum": self.tp_matrix_sum,
@@ -1094,6 +1307,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/trackpad_matrix":
             en = STATE.set_trackpad_matrix(bool(req.get("enabled", False)))
+            self._send_json({"ok": True, "enabled": en})
+            return
+        if self.path == "/api/thumb_hover":
+            en = STATE.set_thumb_hover(bool(req.get("enabled", True)))
             self._send_json({"ok": True, "enabled": en})
             return
         if self.path == "/api/gpio_watch":

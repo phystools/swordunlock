@@ -208,8 +208,11 @@
   <!-- Capacitive Trackpad -->
   <div class="card span-3" style="grid-column: span 3;">
     <h2>
-      <span>Trackpad (SPI1 PA28)</span>
-      <button id="btnTpStream" onclick="toggleTpStream()">Raw Z: OFF</button>
+      <span>Trackpad (Cirque 1CA037)</span>
+      <span style="display:flex;gap:5px;">
+        <button id="btnThumbHover" onclick="toggleThumbHover()" title="Enable or disable analog Cirque thumb hover sensing">Hover: ON</button>
+        <button id="btnTpStream" onclick="toggleTpStream()">Raw Z: OFF</button>
+      </span>
     </h2>
     <canvas id="cvPad" width="260" height="210"></canvas>
     <div style="display:flex;justify-content:space-between;font-family:monospace;font-size:12px;">
@@ -519,6 +522,7 @@ for (let i = 0; i < 24; i++) {
 
 let tpStreamOn = false;
 let tpMatrixOn = false;
+let thumbHoverOn = true;
 let gpioWatchOn = false;
 let fpgaPollOn = false;
 let udpBridgeOn = false;
@@ -545,6 +549,11 @@ async function toggleTpMatrix() {
   tpMatrixOn = !!res.enabled;
   updateToggleBtns();
 }
+async function toggleThumbHover() {
+  const res = await post('/api/thumb_hover', { enabled: !thumbHoverOn });
+  thumbHoverOn = !!res.enabled;
+  updateToggleBtns();
+}
 async function toggleGpioWatch() {
   const res = await post('/api/gpio_watch', { enabled: !gpioWatchOn });
   gpioWatchOn = !!res.enabled;
@@ -566,11 +575,16 @@ async function toggleOscBridge() {
   updateToggleBtns();
 }
 function updateToggleBtns() {
+  const bH = document.getElementById('btnThumbHover');
+  if (bH) {
+    bH.textContent = `Hover: ${thumbHoverOn ? 'ON' : 'OFF'}`;
+    bH.className = thumbHoverOn ? 'toggle-on' : '';
+  }
   const b1 = document.getElementById('btnTpStream');
-  b1.textContent = `Raw Z: ${tpStreamOn ? 'ON (166Hz)' : 'OFF'}`;
+  b1.textContent = `Raw Z: ${tpStreamOn ? 'ON' : 'OFF'}`;
   b1.className = tpStreamOn ? 'toggle-on' : '';
   const bM = document.getElementById('btnTpMatrix');
-  bM.textContent = `2D Matrix: ${tpMatrixOn ? 'ON (~9 Hz)' : 'OFF'}`;
+  bM.textContent = `2D Matrix: ${tpMatrixOn ? 'ON' : 'OFF'}`;
   bM.className = tpMatrixOn ? 'toggle-on' : '';
   const b2 = document.getElementById('btnGpioWatch');
   b2.textContent = `Watch GPIOs: ${gpioWatchOn ? 'ON' : 'OFF'}`;
@@ -605,48 +619,60 @@ function rotQuat(v, q) {
     vz + w * tz + (x * ty - y * tx),
   ];
 }
-// Build Sword geometry: handle cylinder + angled tracking halo ring + trackpad disc
-const swordEdges = [];
-const ringPts = 20;
-for (let i = 0; i < ringPts; i++) {
-  const a1 = (i / ringPts) * Math.PI * 2;
-  const a2 = ((i + 1) / ringPts) * Math.PI * 2;
-  // Tracking ring tilted forward around faceplate
-  const p1 = [Math.cos(a1) * 1.15, 0.55 + Math.sin(a1) * 0.85, -0.35 + Math.sin(a1) * 0.45];
-  const p2 = [Math.cos(a2) * 1.15, 0.55 + Math.sin(a2) * 0.85, -0.35 + Math.sin(a2) * 0.45];
-  swordEdges.push([p1, p2, '#38bdf8']);
+// Build Sword geometry in OpenVR controller frame (+X Right, +Y Up out of trackpad, -Z Forward away from user):
+// Apply the physical -16 deg faceplate offset about X so holding the trackpad flat to the sky (OpenVR pitch +16 deg) sits flat on screen.
+function tiltFaceplate(p) {
+  const a = -16 * Math.PI / 180;
+  const c = Math.cos(a), s = Math.sin(a);
+  return [p[0], p[1] * c - p[2] * s, p[1] * s + p[2] * c];
 }
-// Handle prism
-const hRings = [[-1.35, 0.24], [-0.4, 0.30], [0.35, 0.38]];
-for (let r = 0; r < hRings.length; r++) {
-  const [y, rad] = hRings[r];
-  for (let i = 0; i < 8; i++) {
-    const a1 = (i / 8) * Math.PI * 2;
-    const a2 = ((i + 1) / 8) * Math.PI * 2;
-    const p1 = [Math.cos(a1) * rad, y, Math.sin(a1) * rad];
-    const p2 = [Math.cos(a2) * rad, y, Math.sin(a2) * rad];
-    swordEdges.push([p1, p2, '#64748b']);
-    if (r + 1 < hRings.length) {
-      const [yn, rn] = hRings[r + 1];
-      swordEdges.push([p1, [Math.cos(a1) * rn, yn, Math.sin(a1) * rn], '#475569']);
+let currentRole = 'right_hand';
+function buildSwordEdges(isLeft) {
+  const edges = [];
+  const xSign = isLeft ? -1 : 1;
+  const ringPts = 20;
+  for (let i = 0; i < ringPts; i++) {
+    const a1 = (i / ringPts) * Math.PI * 2;
+    const a2 = ((i + 1) / ringPts) * Math.PI * 2;
+    // Tracking halo ring bows outward (+X on Right, -X on Left)
+    const p1 = tiltFaceplate([xSign * 0.15 + Math.cos(a1) * 0.95, 0.15 + Math.sin(a1) * 0.65, -0.75 + Math.sin(a1) * 0.35]);
+    const p2 = tiltFaceplate([xSign * 0.15 + Math.cos(a2) * 0.95, 0.15 + Math.sin(a2) * 0.65, -0.75 + Math.sin(a2) * 0.35]);
+    edges.push([p1, p2, '#38bdf8']);
+  }
+  const hRings = [[1.15, 0.23], [0.25, 0.29], [-0.45, 0.34]];
+  for (let r = 0; r < hRings.length; r++) {
+    const [z, rad] = hRings[r];
+    for (let i = 0; i < 8; i++) {
+      const a1 = (i / 8) * Math.PI * 2;
+      const a2 = ((i + 1) / 8) * Math.PI * 2;
+      const p1 = tiltFaceplate([Math.cos(a1) * rad, Math.sin(a1) * rad * 0.85, z]);
+      const p2 = tiltFaceplate([Math.cos(a2) * rad, Math.sin(a2) * rad * 0.85, z]);
+      edges.push([p1, p2, '#64748b']);
+      if (r + 1 < hRings.length) {
+        const [zn, rn] = hRings[r + 1];
+        edges.push([p1, tiltFaceplate([Math.cos(a1) * rn, Math.sin(a1) * rn * 0.85, zn]), '#475569']);
+      }
     }
   }
+  for (let i = 0; i < 16; i++) {
+    const a1 = (i / 16) * Math.PI * 2;
+    const a2 = ((i + 1) / 16) * Math.PI * 2;
+    edges.push([
+      tiltFaceplate([Math.cos(a1) * 0.24, 0.31, -0.10 + Math.sin(a1) * 0.32]),
+      tiltFaceplate([Math.cos(a2) * 0.24, 0.31, -0.10 + Math.sin(a2) * 0.32]),
+      '#34d399',
+    ]);
+  }
+  edges.push([tiltFaceplate([0, -0.26, -0.18]), tiltFaceplate([0, -0.58, -0.34]), '#fb7185']);
+  edges.push([tiltFaceplate([0, -0.58, -0.34]), tiltFaceplate([0, -0.48, -0.44]), '#fb7185']);
+  return edges;
 }
-// Trackpad oval on top faceplate
-for (let i = 0; i < 14; i++) {
-  const a1 = (i / 14) * Math.PI * 2;
-  const a2 = ((i + 1) / 14) * Math.PI * 2;
-  swordEdges.push([
-    [Math.cos(a1) * 0.26, 0.40, 0.22 + Math.sin(a1) * 0.30],
-    [Math.cos(a2) * 0.26, 0.40, 0.22 + Math.sin(a2) * 0.30],
-    '#34d399',
-  ]);
-}
-// Axes
+let swordEdges = buildSwordEdges(false);
+// Axes (+X Right, +Y Up, -Z Forward)
 const axisDefs = [
-  [[0,0,0],[1.0,0,0],'#fb7185','X'],
-  [[0,0,0],[0,1.0,0],'#34d399','Y'],
-  [[0,0,0],[0,0,1.0],'#38bdf8','Z'],
+  [[0,0,0],[1.0,0,0],'#fb7185','+X'],
+  [[0,0,0],[0,1.0,0],'#34d399','+Y'],
+  [[0,0,0],[0,0,-1.0],'#38bdf8','-Z'],
 ];
 
 function draw3D(quat, ledHex, padTouch) {
@@ -675,8 +701,8 @@ function draw3D(quat, ledHex, padTouch) {
     ctx.strokeStyle = (col === '#34d399' && padTouch) ? '#fbbf24' : col;
     ctx.beginPath(); ctx.moveTo(pa[0], pa[1]); ctx.lineTo(pb[0], pb[1]); ctx.stroke();
   }
-  // Glowing LED dot on top of handle
-  const ledP = proj([0, 0.44, -0.05]);
+  // Glowing LED dot on top faceplate behind trackpad
+  const ledP = proj(tiltFaceplate([0, 0.33, 0.35]));
   ctx.fillStyle = '#' + (ledHex || '00ff00');
   ctx.shadowColor = '#' + (ledHex || '00ff00');
   ctx.shadowBlur = 14;
@@ -757,7 +783,7 @@ function drawPad(px, py, touched, clicked) {
   }
 }
 
-function drawZHist(hist) {
+function drawZHist(hist, isSram) {
   const cv = document.getElementById('cvZ');
   const ctx = cv.getContext('2d');
   const W = cv.width, H = cv.height;
@@ -767,7 +793,9 @@ function drawZHist(hist) {
   ctx.beginPath();
   for (let i = 0; i < hist.length; i++) {
     const x = (i / (hist.length - 1)) * W;
-    const norm = Math.max(0, Math.min(1, (hist[i] + 40) / 260));
+    const norm = isSram
+      ? Math.max(0, Math.min(1, hist[i] / 1500))
+      : Math.max(0, Math.min(1, (hist[i] + 40) / 260));
     const y = H - norm * (H - 6) - 3;
     if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   }
@@ -813,20 +841,30 @@ es.onmessage = (ev) => {
   document.getElementById('bClick').className = 'pill' + (clicked ? ' active' : '');
   document.getElementById('bTouch').className = 'pill' + (touched ? ' active' : '');
 
+  if (s.controller_role && s.controller_role !== currentRole) {
+    currentRole = s.controller_role;
+    swordEdges = buildSwordEdges(currentRole === 'left_hand');
+  }
   draw3D(s.quat, s.led_hex, touched);
   drawScope('cvAcc', s.wave, 0, 4, 'Accel G');
   drawScope('cvGyr', s.wave, 3, 500, 'Gyro dps');
   drawPad(s.pad_x, s.pad_y, touched, clicked);
   document.getElementById('vPadXY').textContent = `X: ${s.pad_x}  Y: ${s.pad_y}`;
-  document.getElementById('vPadZ').textContent = s.tp_stream ? `Z: ${s.tp_z} (${s.tp_touch_raw})` : 'Z: off';
-  const zPct = s.tp_stream ? Math.max(0, Math.min(100, ((s.tp_z + 40) / 260) * 100)) : 0;
+  const zActive = !!(s.tp_stream || s.tp_matrix_on || s.thumb_hover);
+  const isSram = !!(s.bridge && s.bridge.is_20181109);
+  const zStateLbl = s.tp_touch_raw === 1 ? 'TOUCH' : (s.tp_touch_raw === 2 ? 'HOVER' : 'idle');
+  document.getElementById('vPadZ').textContent = zActive ? `Z: ${s.tp_z} (${zStateLbl})` : 'Z: off';
+  const zPct = zActive
+    ? (isSram ? Math.max(0, Math.min(100, (s.tp_z / 1500) * 100)) : Math.max(0, Math.min(100, ((s.tp_z + 40) / 260) * 100)))
+    : 0;
   document.getElementById('zBar').style.width = `${zPct}%`;
-  drawZHist(s.tp_z_hist);
+  drawZHist(s.tp_z_hist, isSram);
 
   // Sync toggle buttons
-  if (s.tp_stream !== tpStreamOn || s.tp_matrix_on !== tpMatrixOn || s.gpio_watch !== gpioWatchOn || (!!s.fpga_poll) !== fpgaPollOn || (!!s.udp_bridge) !== udpBridgeOn || (!!s.osc_bridge) !== oscBridgeOn) {
+  if (s.tp_stream !== tpStreamOn || s.tp_matrix_on !== tpMatrixOn || (!!s.thumb_hover) !== thumbHoverOn || s.gpio_watch !== gpioWatchOn || (!!s.fpga_poll) !== fpgaPollOn || (!!s.udp_bridge) !== udpBridgeOn || (!!s.osc_bridge) !== oscBridgeOn) {
     tpStreamOn = s.tp_stream;
     tpMatrixOn = !!s.tp_matrix_on;
+    thumbHoverOn = !!s.thumb_hover;
     gpioWatchOn = s.gpio_watch;
     fpgaPollOn = !!s.fpga_poll;
     udpBridgeOn = !!s.udp_bridge;
