@@ -1,10 +1,13 @@
-# Python & build caches
+# Python, .NET, C++, & build caches
 __pycache__/
 *.py[cod]
 *.egg-info/
 .venv/
 dist/
 build/
+bin/
+obj/
+*.user
 .pytest_cache/
 
 # Astro Starlight build outputs
@@ -12,13 +15,15 @@ website/node_modules/
 website/dist/
 website/.astro/
 
-# Unverified local one-click installer staging & local backups (DO NOT COMMIT until verified!)
+# Local handoff notes, staging, launchers & personal backups (DO NOT COMMIT)
+RETURN_HANDOFF.md
 _staging_unverified_installer/
 backups/
-launch_visualizer.bat
+launch_visualizer*.bat
+host/visualizer/*.log
 
-# Proprietary third-party binaries, firmware dumps, and personal calibration files
-# (Never commit Valve/Pimax binaries or device-specific serial/calibration data)
+# Proprietary third-party binaries, firmware dumps, generated firmware outputs, and personal calibration files
+# (Never commit Valve/Pimax binaries or device-specific serial/calibration data; gui/Assets/hand.bin is BSD-3-Clause Valve glove mesh)
 *.fw
 *.exe
 *.dll
@@ -27,12 +32,11 @@ launch_visualizer.bat
 *.o
 *.asc
 *.rpt
-firmware/attiny1617/*.bin
-firmware/nrf52832/*.bin
-firmware/nrf52832/nrf_hook.s
-firmware/samg55/*.bin
-firmware/samg55/blhook.s
-firmware/samg55/hook.s
+firmware/**/*.fw
+firmware/**/*.elf
+firmware/**/*.o
+firmware/**/*.s
+firmware/**/*.bin
 *watchmanv3_*.bin
 *attiny1617_factory*.bin
 *attiny1617_captured*.bin

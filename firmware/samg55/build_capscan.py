@@ -53,7 +53,8 @@ def main() -> int:
         )
 
     r = run_sh(
-        "arm-none-eabi-gcc -mcpu=cortex-m4 -mthumb -Os -ffreestanding -nostdlib -fno-builtin "
+        "arm-none-eabi-gcc -mcpu=cortex-m4 -mthumb -Os -ffunction-sections -fdata-sections "
+        "-ffreestanding -nostdlib -fno-builtin "
         "-Wall -Wextra -Werror -T capscan.ld -Wl,--gc-sections capscan.c -o capscan.elf && "
         "arm-none-eabi-objcopy -O binary capscan.elf capscan.bin && arm-none-eabi-nm -n capscan.elf"
     )
@@ -102,9 +103,12 @@ def main() -> int:
     crc = zlib.crc32(comp) & 0xFFFFFFFF
     label = b"2018-11-09 15:34:02".ljust(36, b"\x00")
     fw = comp + struct.pack("<5I", 0xC0DEA1DE, 2, len(comp), crc, 0) + label
+    # Watchman v3 stages incoming compressed .fw updates in internal flash scratchpad
+    # (0x00058000..0x00079FFF = 0x22000 = 139,264 B hard ceiling). Keep headroom for .NET ZLibStream too.
+    assert len(fw) <= 139000, f"Compressed .fw ({len(fw)} B) exceeds safe scratchpad budget (139000 / 139264 B)!"
     out_fw = HERE / "watchmanv3_app_20181109_capscan.fw"
     out_fw.write_bytes(fw)
-    print(f"Built {out_fw.name} ({len(fw)} B, CRC32=0x{crc:08x}) — SELF-VERIFIED OK!")
+    print(f"Built {out_fw.name} (capscan={len(cap_bin)} B, raw={len(raw)} B, comp={len(comp)} B, fw={len(fw)} B, CRC32=0x{crc:08x}) — SELF-VERIFIED OK!")
     return 0
 
 

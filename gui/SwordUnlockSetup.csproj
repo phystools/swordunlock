@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>SwordUnlockSetup</AssemblyName>
+    <RootNamespace>SwordUnlock.Gui</RootNamespace>
+    <ApplicationIcon>Assets/swordunlock.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../core/SwordUnlock.Core.csproj" />
+    <Using Include="System.IO" />
+    <Resource Include="Assets/swordunlock.ico" />
+    <Payload Include="../firmware/samg55/capscan.bin;../firmware/samg55/hook.bin;../firmware/samg55/rftap_hook.bin;../firmware/samg55/rfpace_hook.bin;../firmware/nrf52832/nrfscan.bin;../firmware/nrf52832/nrf_hook.bin;../firmware/attiny1617/attiny1617_capsense_64p.bin" />
+    <Payload Include="../build/service/swordunlock_service.exe;../build/drivers/bin/driver_swordunlock.dll;../build/drivers/bin/swordunlock_openxr_layer.dll" />
+    <Payload Include="../drivers/openvr/driver.vrdrivermanifest;../drivers/openvr/resources/settings/default.vrsettings;../drivers/openvr/resources/input/swordunlock_profile.json;../drivers/openxr/XR_API_LAYER_PHYSTOOLS_swordunlock_hand_tracking.json" />
+    <Payload Include="../THIRD_PARTY_NOTICES.txt" />
+    <EmbeddedResource Include="@(Payload)" LogicalName="%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Assets/hand.bin" LogicalName="hand.bin" />
+  </ItemGroup>
+  <Target Name="CheckPayloads" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('%(Payload.FullPath)')" Text="Missing %(Payload.Identity). Build the firmware payloads first, then run build.ps1 from the repository root." />
+  </Target>
+</Project>

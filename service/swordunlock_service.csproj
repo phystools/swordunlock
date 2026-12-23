@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <AssemblyName>swordunlock_service</AssemblyName>
+    <RootNamespace>SwordUnlock.Service</RootNamespace>
+    <PublishAot>true</PublishAot>
+    <StackTraceSupport>false</StackTraceSupport>
+    <ApplicationIcon>../gui/Assets/swordunlock.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup><ProjectReference Include="../core/SwordUnlock.Core.csproj" /></ItemGroup>
+</Project>

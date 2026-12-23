@@ -35,20 +35,58 @@ CH_NAMES = [
 ]
 
 
-def send_one(h3: int, cmd: str, wait: float = 0.14) -> str:
-    read_packets(h3, 0.008)
-    raw = (cmd + "\r").encode("ascii")
-    # 2018-11-09 MI_03 CLI overlaps RX chunks if >8B or <30ms apart -> chunk safely at 8B!
-    for i in range(0, len(raw), 8):
-        ch = raw[i : i + 8]
-        write_report(h3, bytes([0x76, len(ch)]) + ch)
-        if i + 8 < len(raw):
-            time.sleep(0.032)
-    # Wait for CLI '#' prompt (early-exits immediately once reply finishes!)
-    deadline = time.monotonic() + max(wait + 0.12, 0.18)
+_RE_REPEATABLE = re.compile(r"^(?:info|audio|audio info|audio [fgp]|audio rf (?:2|15) 0 0|audio rf 12 .*|audio rf 13 1 0)$")
+
+
+def _line_length(echoed: str) -> int:
+    """Count printable characters currently on Watchman's active CLI line."""
+    nl = echoed.rfind("\n")
+    s = echoed[nl + 1 :]
+    if nl >= 0:
+        if not s.startswith("#"):
+            return 0
+        s = s[1:].lstrip(" ")
+    return sum(1 for c in s if ord(c) >= 32)
+
+
+def _is_single_chunk_garbled(cmd: str, text: str) -> bool:
+    """Detect Watchman USB RX stale-byte echo garbles (e.g. `ekaudio g` -> `Unknown Command`)."""
+    if not cmd or not text:
+        return False
+    m_nl = re.search(r"[\r\n]", text)
+    if not m_nl:
+        return False
+    first = text[: m_nl.start()].lstrip("# \t")
+    if not first or first == cmd or first.lower().startswith("unknown "):
+        return False
+    return ("Unknown Command" in text) or ("Unknown capscan cmd:" in text)
+
+
+def _gap_read(h3: int, gap_s: float = 0.032) -> str:
+    """Spend the full 32 ms inter-chunk gap listening for Watchman's character echo."""
+    end = time.perf_counter() + gap_s
     chunks: list[bytes] = []
-    if wait > 0.028:
-        time.sleep(min(wait, 0.032))
+    while True:
+        left = end - time.perf_counter()
+        if left <= 0.0:
+            break
+        if left > 0.004:
+            pkts = read_packets(h3, left - 0.002)
+            if pkts:
+                chunks.extend(pkts)
+        else:
+            time.sleep(left)
+    pkts = read_packets(h3, 0.0)
+    if pkts:
+        chunks.extend(pkts)
+    return decode_pkts(chunks)
+
+
+def _read_reply(h3: int, timeout_s: float, initial_sleep_s: float = 0.0) -> str:
+    deadline = time.monotonic() + timeout_s
+    chunks: list[bytes] = []
+    if initial_sleep_s > 0.0:
+        time.sleep(initial_sleep_s)
     while time.monotonic() < deadline:
         pkts = read_packets(h3, 0.015)
         if pkts:
@@ -57,6 +95,60 @@ def send_one(h3: int, cmd: str, wait: float = 0.14) -> str:
             if txt.rstrip().endswith("#"):
                 return txt
     return decode_pkts(chunks)
+
+
+def _discard_line(h3: int, echoed: str) -> None:
+    """Erase a garbled line before CR without ever backspacing past 4 chars on an empty line."""
+    left = min(_line_length(echoed) - 4, 64)
+    while left > 0:
+        n = min(left, 8)
+        write_report(h3, bytes([0x76, n]) + (b"\x08" * n))
+        _gap_read(h3, 0.032)
+        left -= n
+    write_report(h3, b"\x76\x01\r")
+    _read_reply(h3, 0.20)
+
+
+def send_one(h3: int, cmd: str, wait: float = 0.14) -> str:
+    """Send an MI_03 CLI command with 8 B / 32 ms chunking and full echo verification before CR."""
+    raw = (cmd + "\r").encode("ascii")
+    repeat = bool(_RE_REPEATABLE.match(cmd))
+    for attempt in range(5):
+        read_packets(h3, 0.006)
+        echoes = False
+        bad = False
+        i = 0
+        line_parts: list[str] = []
+        # Reads send CR with their final <=8 B piece; state-changing commands verify EVERY char before sending CR!
+        while not bad:
+            n = min(8, len(cmd) - i)
+            if n <= 0:
+                break
+            if not (i + 8 < len(raw) or (not repeat and (echoes or i == 0))):
+                break
+            piece = raw[i : i + n]
+            write_report(h3, bytes([0x76, n]) + piece)
+            got = _gap_read(h3, 0.032)
+            line_parts.append(got)
+            if got:
+                echoes = True
+            if echoes and got != cmd[i : i + n]:
+                bad = True
+                break
+            i += n
+        if bad:
+            _discard_line(h3, "".join(line_parts))
+            if attempt < 4:
+                continue
+            return ""
+        tail = raw[i:]
+        write_report(h3, bytes([0x76, len(tail)]) + tail)
+        txt = _read_reply(h3, max(wait + 0.12, 0.18), min(wait, 0.032) if wait > 0.028 else 0.0)
+        if attempt < 4 and repeat:
+            if (echoes and not txt.startswith(cmd[i:])) or (not echoes and _is_single_chunk_garbled(cmd, txt)):
+                continue
+        return txt
+    return ""
 
 
 def _extract_cafe_mbox(out: str) -> tuple[bytes | None, int, int]:
@@ -80,6 +172,8 @@ def _extract_cafe(out: str) -> bytes | None:
 
 def rf_xfer(h3: int, sub: int, a1: int = 0, a2: int = 0, extra_wait: float = 0.04) -> bytes | None:
     out0 = send_one(h3, f"audio rf {sub} {a1} {a2}", 0.035 + extra_wait)
+    if not out0 or "Unknown Command" in out0 or "Unknown capscan cmd:" in out0:
+        return None
     b0, mb0, mb1 = _extract_cafe_mbox(out0)
     fresh = (mb0 < 0) or (mb1 > mb0)
     if b0 and (sub == 15 or (fresh and b0[2] == sub and (sub not in (12, 20) or (b0[3] == a1 and (a1 >= 0x80 or b0[4] == a2))))):
@@ -97,10 +191,14 @@ def rf_xfer(h3: int, sub: int, a1: int = 0, a2: int = 0, extra_wait: float = 0.0
 
 def hw_uart_reliable(h3: int, tx: bytes) -> bytes:
     for i, val in enumerate(tx):
+        ok = False
         for _ in range(3):
             b = rf_xfer(h3, 12, i, val, 0.0)
             if b and b[3] == i and b[4] == val and b[5] == 0xAA:
+                ok = True
                 break
+        if not ok:
+            return b""
     b = rf_xfer(h3, 13, len(tx) & 0x3F, 0, 0.05)
     return b[8 : 8 + min(b[5], 40)] if b else b""
 
@@ -265,13 +363,15 @@ def main() -> int:
             n_pages = len(img) // 64
             t0 = time.monotonic()
             reprogrammed = 0
-            for pg in range(n_pages):
+            # Program in reverse order (N-1 down to 0, writing Page 0 @ 0x0800 last) so an interrupted
+            # flash on a blank chip never leaves a half-flashed entry vector at 0x0800.
+            for step, pg in enumerate(range(n_pages - 1, -1, -1), start=1):
                 addr = 0x0800 + pg * 64
                 want = img[pg * 64 : (pg + 1) * 64]
                 existing = read_flash_page64(h3, addr)
                 if existing == want:
                     print(
-                        f"  Page {pg+1:2d}/{n_pages} (0x{addr:04x}..0x{addr+63:04x}) already exact (64/64 host-verified, {time.monotonic()-t0:.1f}s)",
+                        f"  [{step:2d}/{n_pages}] Page {pg+1:2d} (0x{addr:04x}..0x{addr+63:04x}) already exact (64/64 host-verified, {time.monotonic()-t0:.1f}s)",
                         flush=True,
                     )
                     continue
@@ -280,7 +380,7 @@ def main() -> int:
                     return 1
                 reprogrammed += 1
                 print(
-                    f"  Flashed  {pg+1:2d}/{n_pages} (0x{addr:04x}..0x{addr+63:04x}, 64/64 host-verified, {time.monotonic()-t0:.1f}s)",
+                    f"  [{step:2d}/{n_pages}] Flashed  Page {pg+1:2d} (0x{addr:04x}..0x{addr+63:04x}, 64/64 host-verified, {time.monotonic()-t0:.1f}s)",
                     flush=True,
                 )
             print(f"All {len(img)} B ({reprogrammed} updated) host-verified in {time.monotonic()-t0:.2f}s! Exiting bootloader...", flush=True)

@@ -1,6 +1,6 @@
 # SwordUnlock
 
-**Pure-USB Pimax Sword (`SWORD_MB_R_DVT2`) hardware unlock, open-source 16-channel `ATtiny1617` capacitive finger-tracking firmware (`CAP1617v1`), and 1000 Hz live telemetry visualizer.**
+**Pure-USB dual-hand Pimax Sword (`SWORD_MB_R_DVT2` & `SWORD_MB_L`) hardware unlock, open-source 16-channel `ATtiny1617` finger-tracking firmware (`CAP1617v1`), self-contained Windows GUI installer & 3D live viewer (`SwordUnlockSetup.exe`), and native SteamVR OpenVR + OpenXR drivers.**
 
 - **Documentation:** [https://phystools.github.io/swordunlock/](https://phystools.github.io/swordunlock/)
 - **Organization:** [phystools](https://github.com/phystools)
@@ -19,7 +19,9 @@ Through exhaustive non-invasive USB hardware characterization across all 8 onboa
    - `nRF52832 P0.24` ← `ATtiny1617 PA1` (`USART0` Alternate TXD)
    - `nRF52832 P0.08` → `ATtiny1617 PB3` (`BOOT_EN`, active-LOW)
 2. **Why Pimax Sword shipped without finger tracking:** Capturing and disassembling the entire 16 KB `ATtiny1617` flash (`0x0000..0x3FFF`) and live fuses (`0x1280..0x128A`) over pure USB revealed **only Pimax's 1,620-byte `STK500v1` UART bootloader (`0x0000..0x0653`, hardware write-protected by `BOOTEND = 8`) and 100% blank `0xFF` application flash (`0x0800..0x3FFF`)**.
-3. **Pure-USB Open-Source Finger Tracking (`CAP1617v1`):** Because `BOOTEND = 8` protects the factory bootloader in hardware (`0x0000..0x07FF`) and `LOCKBIT = 0xC5` is unlocked, we built an open-source **16-channel differential CVD & 15×15 mutual-capacitance firmware** (`firmware/attiny1617/attiny1617_capsense.c`) that flashes cleanly into `0x0800..0x117F` over pure USB with **zero shell opening and zero soldering**.
+3. **Pure-USB Open-Source Finger Tracking (`CAP1617v1`):** Because `BOOTEND = 8` protects the factory bootloader in hardware (`0x0000..0x07FF`) and `LOCKBIT = 0xC5` is unlocked, we built an open-source **16-channel differential CVD & 15×15 mutual-capacitance firmware** (`firmware/attiny1617/attiny1617_capsense.c`, **`2,368 B` / `37 × 64 B` pages @ `0x0800..0x113F`**) featuring **4× interleaved oversampling on CH4 (Menu) & CH7 (System) (+6 dB SNR)** and default floating guard (`cfg_guard = 1`), flashing cleanly over pure USB with **zero shell opening and zero soldering**.
+4. **Dual-Hand Verified (`SWORD_MB_R_DVT2` & `SWORD_MB_L`):** Both Right and Left controllers are unlocked and verified over pure USB with identical 16-channel `ATtiny1617` pad maps, identical 90° CW Cirque trackpad rotation, identical `MI_02` button bits, and identical `0x2001AEF4` SRAM pad matrices; Left's 180°-flipped PCB IMU is handled automatically from each controller's onboard Watchman JSON, and fresh stock `0x90030006` controllers migrate cleanly via `-Bw3 0x81020006`.
+5. **Hardened `capscan` Bridge (90.25-Min Verified Soak) & Native VR Stack:** Updated `firmware/samg55/capscan.c` (`9,700 B`, `.fw = 138,900 B`, `364 B` under Watchman's `139,264 B` scratchpad ceiling) fixes both Valve `0x76` USB bugs — `usb_rx_realign()` eliminates Valve's 256-byte linear-`memcpy` RX ring wrap (`3.125% -> 0 / 124,492` RX garbles) and `usb_tx_paced()` eliminates 62-byte HID TX drops — alongside upper-SRAM scratch buffers (`>= 464 B` live FreeRTOS `shell` stack headroom), `do_peek` `ERR_ADDR`, `RSTC_SR` logging, cached MHz, dynamic RF polling (`first_poll = 14 ms`), `RF_QUIET_FLAG`, and single-chunk 8-byte **`audio g`**, **`audio f`**, and **`audio p`** (CRC-8/SMBUS). Verified across **90.25 minutes** of continuous live polling (60 min SteamVR closed + 30 min SteamVR open with `driver_lighthouse` active): **`124,488 / 124,492` valid (`99.9968%`, `0.0321 bad / 1,000`), `0` RX garbles, `0` tears, `0` spontaneous restarts**. On Windows, **`SwordUnlockSetup.exe`** packages the guided installer, 60 FPS WPF 3D viewer, NativeAOT `swordunlock_service.exe` (with persisted 15-min crash cooldown in `pad_health.json`), **`driver_swordunlock`** (SteamVR 31-bone Index skeleton + no-base-station IMU arm fallback), and **`XR_API_LAYER_PHYSTOOLS_swordunlock_hand_tracking`** (OpenXR `XR_EXT_hand_tracking`).
 
 ---
 
@@ -27,37 +29,51 @@ Through exhaustive non-invasive USB hardware characterization across all 8 onboa
 
 | Path | Description |
 |---|---|
-| `firmware/attiny1617/` | Open-source `CAP1617v1` 16-channel differential CVD (`ADC0` + `ADC1`) & `15×15` mutual-cap firmware (`avrxmega3`, linked at `0x0800`) |
+| `core/` | C#/.NET 8 USB HID transport, clean-room firmware patcher, safety guards, unlock engine, telemetry + `pad_health.json` cooldown, and 31-bone skeleton |
+| `gui/` | Self-contained WPF Windows installer & 60 FPS dual-hand 3D live viewer (`SwordUnlockSetup.exe`, Valve BSD-3-Clause `gui/Assets/hand.bin`) |
+| `service/` | NativeAOT background tray service (`swordunlock_service.exe`) publishing `Local\SwordUnlockTelemetryV1` shared memory |
+| `drivers/openvr/`, `drivers/openxr/` | C++17 SteamVR OpenVR driver (`driver_swordunlock`) and OpenXR `XR_EXT_hand_tracking` implicit API layer (`XR_API_LAYER_PHYSTOOLS_swordunlock_hand_tracking`) |
+| `tests/core/`, `tests/live/`, `drivers/tests/` | Automated C# (154 tests) & C++ OpenVR/OpenXR test suites plus read-only live hardware checks |
+| `firmware/attiny1617/` | Open-source `CAP1617v1` 16-ch differential CVD firmware (`avrxmega3`, `2,368 B` / `37 × 64 B` pages @ `0x0800`, 4× interleaved CH4/CH7 oversampling, default `cfg_guard = 1`) |
 | `firmware/nrf52832/` | `nrfscan` 64 MHz 32-GPIO X-ray, hardware full-duplex `NRF_UART0`, and atomic bootloader-guarded 64-byte `STK500v1` programmer |
-| `firmware/samg55/` | `capscan` 120 MHz `ATSAMG55J19` diagnostic CLI & `SPI3` radio bridge (`audio` command hook) |
+| `firmware/samg55/` | Hardened `capscan` 120 MHz `ATSAMG55J19` CLI (`9,700 B`, `.fw = 138,900 B`), `usb_rx_realign()`, paced `<= 62 B` TX, `audio g`/`audio f`/`audio p` + CRC-8/SMBUS, `RSTC_SR`, `do_peek` `ERR_ADDR`, and `139,264 B` scratchpad guard |
 | `firmware/fpga/` | Open-source Project IceStorm (`yosys`/`nextpnr-ice40`) 74 MHz 95-ball `iCE40HX8K-CB132` hardware X-ray probe & `.fw` packer |
 | `host/swordunlock/` | Pure-Python (stdlib + Win32 HID) USB transport, debug shell, cross-firmware bridge, and `CAP1617v1` atomic USB flasher |
-| `host/visualizer/` | Live 1000 Hz 3D AHRS IMU, Cirque `1CA037` 8×8 raw capacitive heatmap, `iCE40HX8K` tap, & `ATtiny1617` 16-ch finger dashboard (`http://127.0.0.1:8765`) |
-| `website/` | Astro Starlight documentation site with minimalist architecture & process figures |
+| `host/visualizer/` | Pure-Python 1000 Hz hardware lab dashboard (`http://127.0.0.1:8765`, now also supporting `audio f`/`audio g` and `RSTC_SR`) |
+| `docs/installer/` | Sanitized UI screenshots of `SwordUnlockSetup.exe` (serials hidden) |
+| `website/` | Astro Starlight documentation site (`https://phystools.github.io/swordunlock/`) |
+| `build.ps1`, `THIRD_PARTY_NOTICES.txt` | Reproducible Windows app/driver/test build script and BSD-3 / Apache-2.0 / MIT third-party attributions |
 
 ---
 
 ## Safety & Clean-Room Policy
 
-- **No third-party proprietary binaries included:** Build scripts locate your own local SteamVR installation (`lighthouse_watchman_update.exe` and stock Watchman v3 base images) at build time.
-- **Hardware Li-Po Protection:** All config templates enforce `charge_voltage_limit_mv = 4208` (for the Sword's 4.20 V Sony NP-BX1 Li-Po cell — stock Vive configs default to 4.35 V HV!) and `trigger = false`.
-- **Brick-Proof `ATtiny1617` Flashing:** Protected by both silicon fuse `BOOTEND = 8` (`0x0000..0x07FF`) and a firmware write-address guard (`waddr >= 0x0400`), plus dual software bootloader escapes (`'B' 0xEE 0x55` or holding `P0.08`/`PB3` LOW > 60 ms).
-- **One-Click Installer Status:** An automated Windows one-click installer is currently staged locally pending end-to-end hardware verification and will be published once verified.
+- **No third-party proprietary binaries or render models included:** Build scripts locate your own local SteamVR installation (`lighthouse_watchman_update.exe` and stock Watchman v3 base images) at build time. Pimax render models (`sword_handler_1_0_*`) are strictly excluded from git and releases (optional local folder lookup only; fallback geometry built in).
+- **Hardware Li-Po Protection & Per-Hand Locks:** Every config workflow enforces `charge_voltage_limit_mv = 4208` (for the Sword's 4.20 V Sony NP-BX1 Li-Po cell — stock `2018-11-09` defaults to 4.40 V LiHV!), `trigger = false`, battery pre-flight `>= 3450 mV`, immutable per-serial backups (`%LOCALAPPDATA%\SwordUnlock\backups`), and strict Left/Right role checks (never cross-flash configs).
+- **Brick-Proof Flashing & Crash Protection:** Never flash `--target=bootloader`. `ATtiny1617` is protected by silicon fuse `BOOTEND = 8` (`0x0000..0x07FF`), an atomic `waddr >= 0x0400` guard, `64/64 B` readback verification, **reverse-order page flashing (`N-1..0`, writing Page 0 `@ 0x0800` last)** with per-chunk echo verification, and dual bootloader escapes (`'B' 0xEE 0x55` or holding `P0.08`/`PB3` LOW > 60 ms). If a controller ever restarts unexpectedly during pad polling, `pad_health.json` atomically persists a 15-minute pad-polling cooldown while finger tracking continues.
+- **Honest Verification Status:** `build.ps1 -Test` passes **154 C# tests + C++ OpenVR & OpenXR suites**, and hardened `capscan` passed **90.25 minutes** of continuous SteamVR-closed & SteamVR-open live hardware soak (`124,488 / 124,492` = `99.9968%`, `0` RX garbles, `0` restarts). Items not yet run on live hardware — including GUI stock-controller unlocking, physical base-station 6-DOF mirroring, VRChat in-game testing, and the ATtiny1617 CH4/CH7 AFTER RMS check (BEFORE resting baseline measured at `CH4 RMS = 2.03`, `CH7 RMS = 1.97` over 100 frames; AFTER awaits a 2-second physical battery pop on the bench unit) — are documented transparently in the [Windows App & VR Drivers guide](https://phystools.github.io/swordunlock/guides/app-and-vr-drivers/).
 
 ---
 
-## Quick Start (Manual)
+## Quick Start
 
 ```powershell
-# 1. Start the live 1000 Hz visualizer & USB lab dashboard (zero pip deps!)
-python host/visualizer/sword_visualizer.py
-# Open http://127.0.0.1:8765
+# 1. Build Windows GUI installer, NativeAOT service, OpenVR & OpenXR drivers, and run all tests
+#    (Needs Windows x64, .NET 8 SDK, Visual Studio 2022 C++ Build Tools; auto-builds missing firmware payloads or pass -RebuildFirmware)
+powershell -ExecutionPolicy Bypass -File build.ps1 -Test
 
-# 2. Build open-source ATtiny1617 CAP1617v1 firmware (WSL + gcc-avr / binutils-avr)
+#    Try the built-in 3D viewer immediately with demo hands (zero controller required):
+.\dist\SwordUnlockSetup.exe --demo
+
+# 2. Or build open-source ATtiny1617 CAP1617v1 firmware (WSL + gcc-avr / binutils-avr -> 37 pages / 2,368 B)
 python firmware/attiny1617/build_attiny_capsense.py
 
-# 3. Flash CAP1617v1 over pure USB & stream all 16 live handle electrodes
+# 3. Flash CAP1617v1 over pure USB (manual CLI workflow)
 python host/swordunlock/flash_capsense.py
+
+# 4. Or launch the zero-pip-dependency Python 1000 Hz lab visualizer
+python host/visualizer/sword_visualizer.py
+# Open http://127.0.0.1:8765
 ```
 
-Read the full story, hardware ledgers, and build guide at **[https://phystools.github.io/swordunlock/](https://phystools.github.io/swordunlock/)**.
+Read the full story, Windows app & VR driver guide, hardware ledgers, and test matrix at **[https://phystools.github.io/swordunlock/](https://phystools.github.io/swordunlock/)**.

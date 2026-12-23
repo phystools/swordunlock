@@ -14,7 +14,7 @@ export default defineConfig({
     starlight({
       title: 'SwordUnlock',
       description:
-        'Pure-USB Pimax Sword hardware unlock, open-source 16-channel ATtiny1617 capacitive finger-tracking firmware (CAP1617v1), and 1000 Hz live telemetry visualizer',
+        'Pure-USB dual-hand Pimax Sword hardware unlock, open-source 16-channel ATtiny1617 finger-tracking firmware (CAP1617v1), Windows GUI installer & 3D viewer, and native SteamVR OpenVR / OpenXR drivers',
       logo: {
         light: './src/assets/swordunlock-lockup-light.svg',
         dark: './src/assets/swordunlock-lockup-dark.svg',
@@ -58,6 +58,7 @@ export default defineConfig({
           items: [
             { label: 'Overview', link: '/' },
             { label: 'How We Got Here', link: '/story/how-we-got-here/' },
+            { label: 'Windows App, 3D Viewer & VR Drivers', link: '/guides/app-and-vr-drivers/' },
             { label: 'Manual Setup & Flashing', link: '/guides/manual-setup/' },
             { label: 'Live Visualizer & Telemetry', link: '/guides/visualizer-and-telemetry/' },
           ],

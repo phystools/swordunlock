@@ -1,16 +1,17 @@
 ---
 title: Building From Source
-description: Clean-room reproducible build instructions for CAP1617v1 (ATtiny1617), nrfscan (nRF52832), capscan (ATSAMG55J19), and the iCE40HX8K IceStorm probe
+description: Clean-room reproducible build instructions for CAP1617v1 (ATtiny1617), nrfscan (nRF52832), capscan (ATSAMG55J19), the iCE40HX8K probe, and SwordUnlockSetup.exe + native OpenVR/OpenXR drivers
 ---
 
-SwordUnlock follows a strict **clean-room repository policy**: zero Valve or Pimax proprietary binaries (`.fw`, `.exe`, `.dll`) are committed to GitHub. Every firmware builder compiles our open-source C/Verilog extensions locally and, where a Watchman v3 base image is needed (`capscan` / `nrfscan`), extracts it directly from your own local SteamVR installation.
+SwordUnlock follows a strict **clean-room repository policy**: zero Valve or Pimax proprietary binaries (`.fw`, `.exe`, `.dll`) and zero proprietary Pimax render models are committed to GitHub. Every firmware builder compiles our open-source C/Verilog extensions locally and, where a Watchman v3 base image is needed (`capscan` / `nrfscan`), extracts it directly from your own local SteamVR installation.
 
 ---
 
 ## Prerequisites
 
-- **Windows 10/11** with **Python 3.10+** and **SteamVR** installed (default path `C:\Program Files (x86)\Steam\steamapps\common\SteamVR`, or set `STEAMVR_DIR`).
-- **WSL (Ubuntu/Debian)** with open-source cross-compilers for the targets you want to build:
+- **Windows 10/11 (x64)** with **Python 3.10+** and **SteamVR** installed (default path `C:\Program Files (x86)\Steam\steamapps\common\SteamVR`, or set `STEAMVR_DIR`).
+- **For the Windows GUI Installer, Tracking Service &amp; OpenVR/OpenXR Drivers (`build.ps1`):** **.NET 8 SDK** and **Visual Studio 2022 Build Tools with C++** (MSVC x64 + CMake).
+- **For Firmware Targets (WSL Ubuntu/Debian):** open-source cross-compilers for the targets you want to build:
 
 ```bash
 # Inside WSL (Ubuntu/Debian):
@@ -31,7 +32,7 @@ python firmware/attiny1617/build_attiny_capsense.py
 ```
 
 Expected output:
-- `firmware/attiny1617/attiny1617_capsense_64p.bin` (`2,432 B`, padded to `38 × 64 B` flash pages for atomic `STK500v1` programming).
+- `firmware/attiny1617/attiny1617_capsense_64p.bin` (**`2,368 B`**, padded to **`37 × 64 B` flash pages** at `0x0800..0x113F`, `text = 2,314 B`, `bss = 5 B`, 4&times; interleaved CH4/CH7 oversampling, default `cfg_guard = 1`, `-Wall -Wextra -Werror`).
 - Verifies `.text` entry point at `0x0800` (`word 0x0400`) and `avrxmega3` flash-mapped `.rodata` alignment (`0x8000 + LMA`).
 
 ---
@@ -50,17 +51,39 @@ python firmware/nrf52832/build_nrfscan.py
 
 ---
 
-## 3. Build `capscan` (`ATSAMG55J19` `SPI3` Radio Bridge Hook)
+## 3. Build `capscan` (`ATSAMG55J19` Hardened `SPI3` Bridge &amp; Compact `audio g`/`audio f`/`audio p`)
 
-`firmware/samg55/build_capscan.py` locates `watchmanv3_app_20181109_v1541806442.fw` in your local SteamVR directory, compiles `capscan.c` (`-mcpu=cortex-m4 -mthumb`), and packs a valid `0xC0DEA1DE` + IEEE `CRC32` `.fw` image exposing the `audio rf <sub> <a1> <a2>` bridge on `MI_03`:
+`firmware/samg55/build_capscan.py` locates `watchmanv3_app_20181109_v1541806442.fw` in your local SteamVR directory, compiles `capscan.c` (`-mcpu=cortex-m4 -mthumb -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Werror`), verifies **`len(fw) <= 139,000 B`** (keeping clear headroom below Watchman v3's **`139,264 B` (`0x22000`) `scratchpad` staging partition**), and packs a valid `0xC0DEA1DE` + IEEE `CRC32` `.fw` image exposing `audio rf`, `audio info` (`RSTC_SR` + cached DWT MHz), bounds-checked `audio peek` (`ERR_ADDR`), `usb_rx_realign()`, paced `<= 62 B` `usb_tx_paced()`, dynamic `rf_xfer_wait` (`first_poll = 14 ms`), and single-chunk `audio g` / `audio f` / `audio p` with `RF_QUIET_FLAG` and upper-SRAM `SHELL_SCRATCH` (`>= 464 B` verified live FreeRTOS `shell` stack headroom).
 
 ```powershell
 python firmware/samg55/build_capscan.py
 ```
 
+Verified sizes (`build_capscan.py`): `capscan.bin = 9,700 B`, uncompressed `raw = 199,780 B` (`<= 204,800 B`), compressed `.fw = 138,900 B` (`364 B` below the `139,264 B` `scratchpad` limit; bit-exact identical between Python `zlib` level 9 and .NET 8 `ZLibStream`).
+
 ---
 
-## 4. Optional: Synthesize the `iCE40HX8K-CB132` 95-Ball FPGA Probe
+## 4. Build the Windows GUI Installer, Service &amp; Native VR Drivers
+
+Build the complete Windows user stack and run all automated C++ and C# test suites with one command (on a fresh clone where firmware payloads are not yet built, `build.ps1` automatically invokes `build_capscan.py`, `build_nrfscan.py`, and `build_attiny_capsense.py`; pass `-RebuildFirmware` to force-rebuild firmware payloads):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1 -Test
+```
+
+What `build.ps1 -Test` produces and verifies:
+1. **C++17 VR Drivers (`drivers/build.cmd`):** `driver_swordunlock.dll` (SteamVR OpenVR) and `swordunlock_openxr_layer.dll` (OpenXR `XR_EXT_hand_tracking` layer), verified by `native_test.exe` and `layer_test.exe`.
+2. **NativeAOT Tracking Service (`service/`):** `swordunlock_service.exe` tray daemon (`Local\SwordUnlockTelemetryV1` shared memory).
+3. **Core Test Suite (`tests/core/`):** `SwordUnlock.Tests.exe` (**154 automated tests** covering firmware patch bit-parity, safety invariants, CRC-8/SMBUS `audio g`/`audio f`/`audio p` test vectors, `SingleChunkGarbled` retry, `RSTC_SR`, persisted `pad_health.json` cooldown, reverse-order `N-1..0` simulated ATtiny flashing, and bootloader recovery).
+4. **Self-Contained Single-File Installer (`dist\SwordUnlockSetup.exe`):** `68.2 MB` win-x64 executable embedding the service, drivers, clean-room firmware payloads, and Valve's BSD-3-Clause hand mesh (`gui/Assets/hand.bin`, attributed in `THIRD_PARTY_NOTICES.txt`).
+
+:::warning[Never Commit or Upload `dist/models/`]
+If you place Pimax's local `sword_handler_1_0_left` / `_right` render models into `dist/models/` for your own local viewer use, keep them strictly local — `dist/` is gitignored and proprietary Pimax models must **never** be committed to git or bundled into releases.
+:::
+
+---
+
+## 5. Optional: Synthesize the `iCE40HX8K-CB132` 95-Ball FPGA Probe
 
 If you want to reproduce our complete 95-ball electrical X-ray of the Lattice `iCE40HX8K-CB132` FPGA:
 

@@ -1,0 +1,5 @@
+<Project>
+  <ItemGroup>
+    <KnownILCompilerPack Update="Microsoft.DotNet.ILCompiler" ILCompilerPackVersion="8.0.34" />
+  </ItemGroup>
+</Project>

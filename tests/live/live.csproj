@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0-windows</TargetFramework><RuntimeFrameworkVersion>8.0.0</RuntimeFrameworkVersion></PropertyGroup>
+  <ItemGroup><ProjectReference Include="../../core/SwordUnlock.Core.csproj" /></ItemGroup>
+</Project>

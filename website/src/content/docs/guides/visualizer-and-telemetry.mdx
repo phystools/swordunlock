@@ -1,9 +1,12 @@
 ---
 title: Live Visualizer & Telemetry
-description: Zero-dependency 1000 Hz 3D AHRS IMU viewport, Cirque 8x8 raw capacitance heatmap, iCE40HX8K FPGA tap, ATtiny1617 16-ch finger panel, and UDP/OSC bridge
+description: Built-in 60 FPS WPF dual-hand 3D viewer, zero-dependency Python 1000 Hz lab dashboard, single-chunk audio g / audio f compact protocol, dual-hand IMU/trackpad normalization, and UDP/OSC bridges
 ---
 
-`host/visualizer/sword_visualizer.py` serves an all-in-one real-time hardware lab dashboard at **`http://127.0.0.1:8765`** using **pure Python 3.10+ standard library + native Win32 HID** (zero `pip` packages required!).
+SwordUnlock offers two real-time visualization paths depending on what you need:
+
+- **Native Dual-Hand 3D Live Viewer (`SwordUnlockSetup.exe`):** Built directly into the self-contained Windows app in WPF at 60 FPS (zero Python, browser, or local web server required) — renders both Left and Right translucent Valve glove hands, 16-channel `ATtiny1617` bars, and 90&deg; CW rotated `8 × 8` Cirque thumbpad heatmaps. See **[Windows App, 3D Viewer &amp; VR Drivers](/swordunlock/guides/app-and-vr-drivers/)**.
+- **Pure-Python Hardware Lab Dashboard (`host/visualizer/sword_visualizer.py`):** Serves an all-in-one diagnostic dashboard at **`http://127.0.0.1:8765`** using **pure Python 3.10+ standard library + native Win32 HID** (zero `pip` packages required) for low-level register, FPGA, and hex-dump inspection.
 
 ```powershell
 python host/visualizer/sword_visualizer.py
@@ -11,15 +14,33 @@ python host/visualizer/sword_visualizer.py
 
 ---
 
-## Dashboard Panels & Live Streams
+## Single-Chunk Compact Telemetry (`audio g`, `audio f` &amp; `audio p`)
+
+Both the C# tracking service (`core/CapLink.cs` / `core/Telemetry.cs`) and `host/visualizer/sword_visualizer.py` automatically probe `capscan` on connect, log the latched **`RSTC_SR`** reset cause from `audio info`, and switch to **single-chunk 8-byte commands** (1 USB write, `0 ms` inter-chunk delay) with automatic fallback + `SingleChunkGarbled` retry for legacy `capscan v1` controllers (`audio rf 13 1 0` + `audio peek 0x2001aef4 32`):
+
+| Command (`8 B` w/ `\r`) | Wire Reply (lowercase hex, CRC-8/SMBUS `poly=0x07`) | Verified Live Rate | Payload |
+|---|---|---:|---|
+| **`audio g`** | `G <seq:2h> <fingers:64h> <crc8:2h>\r\n` (`74 B`, 2 paced pkts) | **`18.11 Hz`** (`p50 31.0 ms`) | 16 &times; `u16_le` `ATtiny1617` channels (`32 B`) — used when thumb hover is OFF or in cooldown |
+| **`audio f`** | `F <seq:2h> <fingers:64h> <pad:128h> <crc8:2h>\r\n` (`203 B`, 4 paced pkts) | **`15.41 Hz`** (`p50 46.2 ms`) | Same `32 B` fingers + **tear-free double-read** Cirque `0x2001AEF4` `8 × 8` matrix quantized as `64 × int8` (`clamp(val / 4, -128, 127)`) |
+| **`audio p`** | `P <pad:128h> <crc8:2h>\r\n` (`135 B`, 3 paced pkts) | **`23.0 Hz`** (`p50 30.8 ms`, `99.9968%` over `90.25 min`) | Pad-only tear-free Cirque `0x2001AEF4` matrix (`64 × int8`, zero RF/ATtiny traffic) |
+
+- **Zero-Drop USB Transport (`usb_rx_realign()` + `usb_tx_paced()`):** Hardened `capscan` atomically realigns Watchman's 256-byte USB RX ring (`0 / 124,492` RX garbles vs stock `3.125%`) and transmits `<= 62 B` paced HID TX chunks (`124,488 / 124,492` = `99.9968%`, `0.0321 bad / 1,000` across `90.25 min` SteamVR-closed &amp; SteamVR-open live soak). Host decoders also carry `SingleChunkGarbled` auto-retry for legacy firmware.
+
+- **Exact Host Restoration:** Host decoders verify CRC-8/SMBUS (`poly=0x07, init=0x00`), restore each signed byte via `(short)((sbyte)b * 4)`, apply the exact **90&deg; CW Cirque rotation** (`g[c*8 + (7-r)] = raw[r*8 + c]`), and filter transient electrical-interference frames (`61 -> 1` false hovers across 287 recorded frames).
+- **Dual-Hand Orientation Parity:** Both **Left (`SWORD_MB_L`)** and **Right (`SWORD_MB_R_DVT2`)** share the identical 90&deg; CW Cirque rotation (`X_phys = +raw_y`, `Y_phys = -raw_x`) and `MI_02` button bitmask. Because Left's PCB IMU is flipped 180&deg; relative to Right, both the Windows service and Python visualizer load each controller's own onboard Watchman JSON (`imu.plus_x` / `imu.plus_z`) to construct orthonormal OpenVR `+Y`-up rotation columns automatically.
+- **Persisted 15-Minute Pad Cooldown:** In `core/Telemetry.cs`, if a controller ever resets unexpectedly during Cirque matrix polling, the event (`pad_pause_until_utc`, `crash_count`, `last_rstc_sr`) is persisted atomically to **`%LOCALAPPDATA%\SwordUnlock\pad_health.json`**, automatically switching to `audio g` (fingers-only) for 15 minutes across app restarts while fingers, buttons, and trackpad touch keep running uninterrupted.
+
+---
+
+## Python Lab Dashboard Panels &amp; Live Streams
 
 | Panel | Transport / Source | Update Rate | What It Shows &amp; Controls |
 |---|---|---:|---|
-| **3D Orientation Viewport &amp; Oscilloscope** | `MI_00` (`0x20`) `MPU-6500` IMU | **`1,000 Hz`** (`±16 G`, `±2000 dps`) | Real-time Mahony AHRS quaternion fusion, 3-axis accelerometer &amp; gyro traces, zero-drop sample counter |
-| **ATtiny1617 16-Ch Finger Capsense &amp; 5-Finger Curl** | `MI_03 -> capscan -> nrfscan -> CAP1617v1` | **`~8 Hz`** live | 5 live analog finger curl bars (`Thumb`, `Index`, `Middle`, `Ring`, `Pinky`, `0–100%`), `Menu`/`System` cap-touch gauges, floating/grounded guard toggle, and all 16 raw electrode tiles |
-| **Cirque `1CA037` 8&times;8 Heatmap** | `MI_03` `trackpad raw` + `166 Hz` Z | **`~9.3 Hz`** matrix / **`166.7 Hz`** Z | Complete 64-electrode signed mutual-capacitance thumbpad image, multi-touch peak detection, and hover Z plotter |
+| **3D Orientation Viewport &amp; Oscilloscope** | `MI_00` (`0x20`) `MPU-6500` IMU | **`1,000 Hz`** (`±16 G`, `±2000 dps`) | Real-time per-hand `R_col` Mahony AHRS quaternion fusion, 3-axis accelerometer &amp; gyro traces, zero-drop sample counter |
+| **ATtiny1617 16-Ch Finger Capsense &amp; 5-Finger Curl** | `MI_03` `audio g` / `audio f` (auto-fallback to `audio rf 13 1 0`) | **`15.4–18.1 Hz`** compact (`~8–10 Hz` legacy) | 5 live analog finger curl bars (`Thumb`, `Index`, `Middle`, `Ring`, `Pinky`, `0–100%`), `Menu`/`System` cap-touch gauges, floating/grounded guard toggle, and all 16 raw electrode tiles |
+| **Cirque `1CA037` 8&times;8 Heatmap** | `MI_03` `audio f` (`0x2001AEF4`) + `166 Hz` Z | **`15.4 Hz`** compact / **`166.7 Hz`** Z | 90&deg; CW rotated 64-electrode signed mutual-capacitance thumbpad image, interference filter, and hover Z toggle |
 | **Lattice `iCE40HX8K` FPGA Direct Tap** | `MI_00` Feature `0x0A` / `0x0B` | On-demand / polled | Clickable `FG1..FG9` GPIO matrix (`FG3` Cirque Reset labeled), 24-ch optical photodiode masks (`0x42..0x47`), `48 MHz` &amp; `0x7F` clocks |
-| **MI_02 64-Byte Live Hex Heatmap** | `MI_02` (`65 B`) HID Input | Real-time | All 5 decoded buttons, trackpad X/Y, live byte-change highlighter, diff logger, and Feature `0x8F` haptics synthesizer |
+| **MI_02 64-Byte Live Hex Heatmap** | `MI_02` (`65 B`) HID Input | Real-time | All 5 decoded buttons, 90&deg; CW corrected trackpad X/Y, live byte-change highlighter, diff logger, and Feature `0x8F` haptics synthesizer |
 | **RGB LED &amp; Li-Po Battery Guard** | `MI_03` (`led` / `PA0,PA1,PA23` + `battery`) | `~1 Hz` | Live RGB color picker (auto-translated across `2018-05-18` &amp; `2018-11-09`!), voltage, SOC %, current, thermistors, and **`4208 mV` Li-Po Guard** badge |
 | **Safe Interactive Debug Shell** | `MI_03` (`0x76`) | Serialized 1-cmd/pkt | Send diagnostic CLI commands safely with automatic blocking of dangerous commands (`wdt`, `flash_reset`, `PA20`, `PA18`, `PB12`) |
 
@@ -34,7 +55,7 @@ python host/visualizer/sword_visualizer.py
 
 ---
 
-## Live `MI_02` Input Map Reference
+## Live `MI_02` Input Map Reference (Identical on Left &amp; Right)
 
 | Input | `MI_02` Byte / Bit (0-indexed) | Values |
 |---|---|---|
@@ -43,5 +64,5 @@ python host/visualizer/sword_visualizer.py
 | Menu | `u32[8..11]` bit `12` (`0x00001000`) | `0` / `1` |
 | System | `u32[8..11]` bit `13` (`0x00002000`) | `0` / `1` |
 | Trackpad Click | `u32[8..11]` bit `18` (`0x00040000`) | `0` / `1` |
-| Trackpad Touch | `u32[8..11]` bit `20` (`0x00100000`) | `0` / `1` + `i16[20..21]` X, `i16[22..23]` Y |
+| Trackpad Touch | `u32[8..11]` bit `20` (`0x00100000`) | `0` / `1` + `i16[20..21]` raw X, `i16[22..23]` raw Y (`X_phys = +raw_y`, `Y_phys = -raw_x`) |
 | Haptics Trigger | `SetFeature(MI_02, [0x00, 0x8F, 0x07, 0x00, on_us:H, off_us:H, count:H])` | Hardware LRA buzz |

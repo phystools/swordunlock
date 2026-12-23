@@ -1,0 +1,14 @@
+{
+  "driver_swordunlock": {
+    "enable": true,
+    "fallback_pose": true,
+    "pad_as_thumbstick": true,
+    "menu_is_a": false,
+    "grip_from_fingers": false,
+    "left_follow_serial": "", "right_follow_serial": "",
+    "left_offset_x": 0.0, "left_offset_y": 0.0, "left_offset_z": 0.0,
+    "left_offset_pitch": 0.0, "left_offset_yaw": 0.0, "left_offset_roll": 0.0,
+    "right_offset_x": 0.0, "right_offset_y": 0.0, "right_offset_z": 0.0,
+    "right_offset_pitch": 0.0, "right_offset_yaw": 0.0, "right_offset_roll": 0.0
+  }
+}

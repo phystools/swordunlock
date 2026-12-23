@@ -1,0 +1,114 @@
+<Window x:Class="SwordUnlock.Gui.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:l="clr-namespace:SwordUnlock.Gui"
+        Title="SwordUnlock" Width="1240" Height="800" MinWidth="980" MinHeight="640" Background="{StaticResource Bg}" Foreground="{StaticResource Text}" FontFamily="Segoe UI" FontSize="13.5" WindowStartupLocation="CenterScreen" Icon="Assets/swordunlock.ico" UseLayoutRounding="True">
+  <Grid x:Name="Root" Background="{StaticResource Bg}">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="196" /><ColumnDefinition /></Grid.ColumnDefinitions>
+    <Border Background="{StaticResource Panel}" Padding="12,20">
+      <DockPanel>
+        <TextBlock DockPanel.Dock="Top" Text="SwordUnlock" FontSize="18" FontWeight="SemiBold" Margin="12,0,0,20" />
+        <TextBlock x:Name="Source" DockPanel.Dock="Bottom" Foreground="{StaticResource Muted}" FontSize="12" Margin="12,0,0,0" />
+        <StackPanel>
+          <RadioButton x:Name="NavHome" Style="{StaticResource Nav}" GroupName="nav" Content="Controllers" Checked="Nav" />
+          <RadioButton x:Name="NavUnlock" Style="{StaticResource Nav}" GroupName="nav" Content="Unlock" Checked="Nav" />
+          <RadioButton x:Name="NavView" Style="{StaticResource Nav}" GroupName="nav" Content="Live view" Checked="Nav" />
+          <RadioButton x:Name="NavVr" Style="{StaticResource Nav}" GroupName="nav" Content="SteamVR and OpenXR" Checked="Nav" />
+          <RadioButton x:Name="NavTools" Style="{StaticResource Nav}" GroupName="nav" Content="Tools" Checked="Nav" />
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <ScrollViewer x:Name="PageHome" Grid.Column="1" VerticalScrollBarVisibility="Auto" Visibility="Collapsed"><StackPanel Margin="28,22" MaxWidth="860" HorizontalAlignment="Left">
+      <TextBlock Style="{StaticResource H1}" Text="Controllers" />
+      <StackPanel x:Name="Cards" />
+      <Button x:Name="RefreshBtn" Content="Check again" Click="Refresh_Click" />
+    </StackPanel></ScrollViewer>
+
+    <ScrollViewer x:Name="PageUnlock" Grid.Column="1" VerticalScrollBarVisibility="Auto" Visibility="Collapsed"><StackPanel Margin="28,22" MaxWidth="860" HorizontalAlignment="Left">
+      <TextBlock Style="{StaticResource H1}" Text="Unlock finger tracking" />
+      <Border Style="{StaticResource Card}"><StackPanel>
+        <TextBlock Style="{StaticResource H2}" Text="Controller" />
+        <WrapPanel><RadioButton x:Name="PickLeft" GroupName="hand" Content="Left" Checked="Pick" /><RadioButton x:Name="PickRight" GroupName="hand" Content="Right" Checked="Pick" /><RadioButton x:Name="PickBoth" GroupName="hand" Content="Both, one after the other" Checked="Pick" /></WrapPanel>
+        <TextBlock Style="{StaticResource H2}" Text="Thumb hover" Margin="0,14,0,6" />
+        <RadioButton x:Name="HoverSoft" GroupName="hover" Content="On, and the trackpad still clicks only on touch (recommended)" IsChecked="True" Checked="Pick" />
+        <RadioButton x:Name="HoverHard" GroupName="hover" Content="On, and hovering also counts as a trackpad touch in games" Checked="Pick" />
+        <RadioButton x:Name="HoverOff" GroupName="hover" Content="Touch only" Checked="Pick" />
+      </StackPanel></Border>
+      <Border Style="{StaticResource Card}"><StackPanel>
+        <TextBlock Style="{StaticResource H2}" Text="Steps" />
+        <StackPanel x:Name="StepList" Margin="0,0,0,8" />
+        <ProgressBar x:Name="PageBar" Visibility="Collapsed" Margin="0,4,0,8" />
+        <TextBlock x:Name="PageText" Style="{StaticResource Sub}" Visibility="Collapsed" />
+        <CheckBox x:Name="Consent" Checked="Pick" Unchecked="Pick" Margin="0,6,0,12"><TextBlock Text="I will keep the USB cable connected until this finishes. I understand this replaces the controller's firmware." /></CheckBox>
+        <WrapPanel><Button x:Name="StartBtn" Style="{StaticResource Primary}" Content="Unlock" Click="Start_Click" /><Button x:Name="StopBtn" Content="Stop after this step" Click="Stop_Click" Visibility="Collapsed" /></WrapPanel>
+        <TextBlock x:Name="UnlockMsg" Foreground="{StaticResource Muted}" />
+      </StackPanel></Border>
+      <Expander Header="Log" Foreground="{StaticResource Muted}"><TextBox x:Name="LogBox" IsReadOnly="True" Background="{StaticResource Panel}" Foreground="{StaticResource Muted}" BorderThickness="0" FontFamily="Consolas" FontSize="12" Height="200" Padding="10" VerticalScrollBarVisibility="Auto" TextWrapping="Wrap" /></Expander>
+    </StackPanel></ScrollViewer>
+
+    <Grid x:Name="PageView" Grid.Column="1" Visibility="Collapsed">
+      <Grid.RowDefinitions><RowDefinition /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="210" /><ColumnDefinition /><ColumnDefinition Width="210" /></Grid.ColumnDefinitions>
+      <l:HandPanel x:Name="LeftPanel" Margin="18,20,0,0" />
+      <l:Viewer x:Name="View" Grid.Column="1" />
+      <l:HandPanel x:Name="RightPanel" Grid.Column="2" Margin="0,20,18,0" />
+      <Border Grid.Row="1" Grid.ColumnSpan="3" Background="{StaticResource Panel}" Padding="18,8"><DockPanel>
+        <TextBlock x:Name="Fps" DockPanel.Dock="Right" Foreground="{StaticResource Muted}" VerticalAlignment="Center" />
+        <WrapPanel VerticalAlignment="Center">
+          <CheckBox x:Name="SetHover" Content="Thumb hover" ToolTip="Reads pictures of the trackpad. Turn this off if the controller restarts by itself; touch still works." Checked="Setting_Click" Unchecked="Setting_Click" />
+          <CheckBox x:Name="SetGuard" Content="Floating guard" Checked="Setting_Click" Unchecked="Setting_Click" ToolTip="Stops the lower fingers from shielding each other. Turn off only to compare." />
+          <CheckBox x:Name="SetUdp" Content="UDP :9001" Checked="Setting_Click" Unchecked="Setting_Click" />
+          <CheckBox x:Name="SetOsc" Content="OSC :9000" Checked="Setting_Click" Unchecked="Setting_Click" />
+          <CheckBox x:Name="SetVrc" Content="VRChat" ToolTip="Sends SwordLeftIndex and similar avatar parameters over OSC." Checked="Setting_Click" Unchecked="Setting_Click" />
+          <CheckBox x:Name="ShowDetails" Content="Sensor details" IsChecked="True" Checked="Details_Click" Unchecked="Details_Click" />
+          <Button Content="Face forward" Click="Recenter_Click" Padding="10,4" Margin="0,0,8,0" ToolTip="Point the controllers at the screen, then click." />
+          <Button Content="Fit to your hand" Click="GoCal_Click" Padding="10,4" Margin="0,0,8,0" ToolTip="Calibrate the finger sensors to your own hand." />
+          <Button Content="Zero open hand" Click="Zero_Click" Padding="10,4" Margin="0" ToolTip="Open both hands fully, then click." />
+        </WrapPanel></DockPanel></Border>
+    </Grid>
+
+    <ScrollViewer x:Name="PageVr" Grid.Column="1" VerticalScrollBarVisibility="Auto" Visibility="Collapsed"><StackPanel Margin="28,22" MaxWidth="860" HorizontalAlignment="Left">
+      <TextBlock Style="{StaticResource H1}" Text="SteamVR and OpenXR" />
+      <Border Style="{StaticResource Card}"><StackPanel>
+        <TextBlock Style="{StaticResource H2}" Text="Finger tracking in games" />
+        <TextBlock x:Name="VrState" Style="{StaticResource Sub}" />
+        <CheckBox x:Name="Autostart" Content="Start the tracking service with Windows" IsChecked="True" />
+        <CheckBox x:Name="Mirror" Checked="Setting_Click" Unchecked="Setting_Click"><TextBlock Text="Pass buttons, trackpad, vibration and motion through to games, so this fully replaces the standard controller. It listens beside SteamVR without taking the controller from it." MaxWidth="700" /></CheckBox>
+        <WrapPanel Margin="0,12,0,0"><Button x:Name="InstallBtn" Style="{StaticResource Primary}" Content="Install" Click="Install_Click" /><Button x:Name="UninstallBtn" Content="Uninstall" Click="Uninstall_Click" /></WrapPanel>
+        <TextBlock x:Name="VrMsg" Foreground="{StaticResource Muted}" />
+      </StackPanel></Border>
+      <Border Style="{StaticResource Card}"><StackPanel>
+        <TextBlock Style="{StaticResource H2}" Text="Games that run as administrator" />
+        <TextBlock Style="{StaticResource Sub}" Text="Windows ignores per-user OpenXR layers for these. Registering for all users needs administrator approval." />
+        <Button x:Name="HklmBtn" Content="Register for all users" Click="Hklm_Click" />
+      </StackPanel></Border>
+    </StackPanel></ScrollViewer>
+
+    <ScrollViewer x:Name="PageTools" Grid.Column="1" VerticalScrollBarVisibility="Auto" Visibility="Collapsed"><StackPanel Margin="28,22" MaxWidth="860" HorizontalAlignment="Left">
+      <TextBlock Style="{StaticResource H1}" Text="Tools" />
+      <WrapPanel Margin="0,0,0,12"><RadioButton x:Name="ToolLeft" GroupName="thand" Content="Left controller" Checked="ToolHand" /><RadioButton x:Name="ToolRight" GroupName="thand" Content="Right controller" Checked="ToolHand" /></WrapPanel>
+      <Border Style="{StaticResource Card}"><StackPanel>
+        <TextBlock Style="{StaticResource H2}" Text="Fit to your hand" />
+        <TextBlock x:Name="CalText" Style="{StaticResource Sub}" Text="Eight poses, about 40 seconds." />
+        <ProgressBar x:Name="CalBar" Visibility="Collapsed" Maximum="1" Margin="0,0,0,12" />
+        <WrapPanel><Button x:Name="CalBtn" Style="{StaticResource Primary}" Content="Calibrate" Click="Cal_Click" /><Button Content="Use built-in ranges" Click="CalReset_Click" /><Button Content="Vibrate" Click="Buzz_Click" /></WrapPanel>
+      </StackPanel></Border>
+      <Border Style="{StaticResource Card}"><StackPanel>
+        <TextBlock Style="{StaticResource H2}" Text="Calibration backups" />
+        <StackPanel x:Name="BackupList" Margin="0,0,0,8" />
+        <WrapPanel><Button x:Name="BackupBtn" Content="Back up now" Click="Backup_Click" /><Button Content="Open folder" Click="OpenBackups_Click" /></WrapPanel>
+      </StackPanel></Border>
+      <Border Style="{StaticResource Card}"><StackPanel>
+        <TextBlock Style="{StaticResource H2}" Text="Return to factory firmware" />
+        <TextBlock Style="{StaticResource Sub}" Text="Restores Valve's 2018-05-18 main firmware and this controller's own calibration. The 4208 mV battery guard stays on because the stock limit is too high for this battery. The radio chip keeps its current firmware." />
+        <CheckBox x:Name="ResetFinger" Content="Also put the finger-sensor chip back into its factory bootloader" />
+        <CheckBox x:Name="RollConsent" Content="I will keep the USB cable connected until this finishes" Checked="Pick" Unchecked="Pick" />
+        <Button x:Name="RollBtn" Content="Restore factory firmware" Click="Rollback_Click" Margin="0,8,0,8" />
+      </StackPanel></Border>
+      <Border Style="{StaticResource Card}"><StackPanel>
+        <TextBlock Style="{StaticResource H2}" Text="Controller stuck in bootloader mode" />
+        <TextBlock Style="{StaticResource Sub}" Text="Restarts it into its normal firmware. The hardware ID is written again only if that does not work. Takes up to two minutes. Connect only that controller." />
+        <Button x:Name="RecoverBtn" Content="Recover" Click="Recover_Click" />
+      </StackPanel></Border>
+      <TextBlock x:Name="ToolMsg" Foreground="{StaticResource Muted}" />
+    </StackPanel></ScrollViewer>
+  </Grid>
+</Window>

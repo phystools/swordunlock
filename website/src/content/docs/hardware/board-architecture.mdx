@@ -1,9 +1,9 @@
 ---
 title: 8-Chip Board Architecture
-description: Complete silicon-verified bus topology and pinout ledger for the Pimax Sword SWORD_MB_R_DVT2 PCB
+description: Complete silicon-verified bus topology, Left vs. Right hardware delta, and flash/SRAM layout for Pimax Sword SWORD_MB_R_DVT2 and SWORD_MB_L PCBs
 ---
 
-Every Pimax Sword controller (`SWORD_MB_R_DVT2`, FCC `2ARKN-SWORD`) is built around an **8-chip Watchman v3 architecture** paired with Pimax's custom `ATtiny1617` capacitive finger-sensing subsystem.
+Every Pimax Sword controller — both **Right (`SWORD_MB_R_DVT2`)** and **Left (`SWORD_MB_L`)** (FCC `2ARKN-SWORD`) — is built around the same **8-chip Watchman v3 architecture** paired with Pimax's custom `ATtiny1617` capacitive finger-sensing subsystem. Both hands have been unlocked and characterized directly on live silicon over pure USB.
 
 <img class="su-fig-light" src="/swordunlock/figures/fig2_silicon_architecture_light.svg" alt="SWORD_MB_R_DVT2 8-chip hardware architecture and verified bus topology" />
 <img class="su-fig-dark" src="/swordunlock/figures/fig2_silicon_architecture_dark.svg" alt="SWORD_MB_R_DVT2 8-chip hardware architecture and verified bus topology" />
@@ -14,7 +14,7 @@ Every Pimax Sword controller (`SWORD_MB_R_DVT2`, FCC `2ARKN-SWORD`) is built aro
 
 | # | Chip | Package | Bus / Interface | Verified Live Identity & Role |
 |---|---|---|---|---|
-| 1 | **Atmel `ATSAMG55J19`** | 64-QFN | USB HID (`28DE:2300`) | `120 MHz` ARM Cortex-M4 main MCU (`512 KB` flash, `176 KB` SRAM). Runs Watchman v3 + `capscan`. |
+| 1 | **Atmel `ATSAMG55J19`** | 64-QFN | USB HID (`28DE:2300`) | `120 MHz` ARM Cortex-M4 main MCU (`512 KB` flash, `176 KB` SRAM). Runs Watchman v3 + hardened `capscan` (`audio g`/`audio f`, `RSTC_SR`, upper-SRAM scratch). |
 | 2 | **Lattice `iCE40HX8K`** | `CB132` BGA | `SPI5` (`10 MHz` / `100 kHz`) | `v531` (`0x0213`), `48.0 MHz` clock (`G14`). Decodes 26 Lighthouse 2.0 `TS4231` optical receivers; `FG3` resets Cirque; `FG4` holds `app_power_enable`. |
 | 3 | **Nordic `nRF52832`** | `QFAAF0` QFN | `SPI3` (`CS=PB15`, `IRQ=PB8`) | `64 MHz` ARM Cortex-M4F 2.4 GHz radio + **physical UART0 bridge (`P0.23/P0.24/P0.08`) to `ATtiny1617`!** |
 | 4 | **Atmel `ATtiny1617`** | 24-VQFN | `nRF52832` `UART0` (`38.4 kbps`) | Signature `0x1E 0x94 0x20`, `10 MHz`, `16 KB` flash, `14+` QTouch PTC series resistors &rarr; 20-pin `CAPSENSOR` handle flex. |
@@ -25,7 +25,32 @@ Every Pimax Sword controller (`SWORD_MB_R_DVT2`, FCC `2ARKN-SWORD`) is built aro
 
 ---
 
-## 2. Complete `ATSAMG55J19` 48-Pin Map (`48 / 48` Verified)
+## 2. Left (`SWORD_MB_L`) vs. Right (`SWORD_MB_R_DVT2`) Verified Hardware Delta
+
+Live pure-USB characterization of both controllers confirmed that the electrical pinout, `ATtiny1617` electrode map, Cirque trackpad rotation, and button mapping are **100% identical**, while the optical halo geometry and PCB-mounted `MPU-6500` orientation are mirrored (**Left's PCB IMU is flipped 180&deg;** relative to Right):
+
+| Property | Right (`SWORD_MB_R_DVT2`) | Left (`SWORD_MB_L`) |
+|---|---|---|
+| `model_number` | `"Pimax Right"` | `"Pimax Left"` |
+| `tracked_controller_role` | `"right_hand"` | `"left_hand"` |
+| `render_model` | `"{aapvr}sword_handler_1_0_right"` | `"{aapvr}sword_handler_1_0_left"` |
+| Optical Halo X Span (`modelPoints`) | `-0.050 .. +0.093 m` (bows `+X`) | `-0.092 .. +0.050 m` (bows `-X`) |
+| `imu.plus_x` (OpenVR frame) | `[-0.21936, -0.10911, +0.96952]` | `[+0.21936, -0.10911, +0.96952]` |
+| `imu.plus_y = plus_z × plus_x` | `[+0.00336, -0.99381, -0.11109]` *(down)* | `[+0.00336, +0.99381, +0.11109]` *(up)* |
+| `imu.plus_z` (OpenVR frame) | `[+0.97564, -0.02111, +0.21836]` *(right)* | `[-0.97564, -0.02111, +0.21836]` *(left)* |
+| Stock Watchman Stack | `2018-06-05`, `HWID 0x90030006`, Radio `0x5a873a09`, `FPGA v531` | **100% Identical** |
+| `nRF52832 ↔ ATtiny1617` Wiring | `P0.23` RXD, `P0.24` TXD, `P0.08` (`PB3` `BOOT_EN`), `38,400 8N1` | **100% Identical** |
+| `ATtiny1617` Factory State &amp; 16-Ch Map | `1,620 B` `STK500v1` (`1E 94 20`), blank `0x0800..`, `CH0..CH15` | **100% Identical** |
+| `MI_02` Button Bitmask | Bits `0, 2, 12, 13, 18, 20` | **100% Identical** |
+| `MI_02` &amp; `0x2001AEF4` Cirque Rotation | **90&deg; CW** (`X_phys = +raw_y`, `Y_phys = -raw_x`) | **100% Identical** |
+
+:::tip[Automatic Per-Hand IMU Handling]
+SwordUnlock never hardcodes Right's IMU rotation for Left. Both `core/` (`swordunlock_service.exe`) and `host/visualizer/sword_visualizer.py` read each controller's own onboard Watchman JSON (`imu.plus_x` / `imu.plus_z`), construct orthonormal columns `R_col = [px, norm(pz × px), norm(px × py)]`, and transform accelerometer and gyroscope vectors automatically into OpenVR `+Y`-up space.
+:::
+
+---
+
+## 3. Complete `ATSAMG55J19` 48-Pin Map (`48 / 48` Verified)
 
 Cross-verified directly against live hardware (`MI_03` GPIO probes) and Valve's `HDK_REF_OBJ` (`0x90030006`) board table:
 
@@ -45,14 +70,22 @@ Cross-verified directly against live hardware (`MI_03` GPIO probes) and Valve's 
 
 ---
 
-## 3. `ATSAMG55J19` Internal Flash Partition Table (`MI_03 flash_info`)
+## 4. `ATSAMG55J19` Internal Flash Partition Table &amp; Upper-SRAM Layout
 
 | Partition | Address Range | Size | Purpose |
 |---|---:|---:|---|
 | `bootloader` | `0x00000..0x11FFF` | `72 KB` | Watchman v3 USB bootloader (`28DE:2301`) — **never flash** |
-| `application` | `0x12000..0x43FFF` | `200 KB` | Watchman v3 app + `capscan` hook |
+| `application` | `0x12000..0x43FFF` | `200 KB` | Watchman v3 app + `capscan` hook (`199,780 B` uncompressed used) |
 | `ice40_image` | `0x44000..0x57FFF` | `80 KB` | Compressed `iCE40HX8K-CB132` bitstream (`~69 KB` used) |
-| `scratchpad` | `0x58000..0x79FFF` | `136 KB` | OTA staging buffer |
+| `scratchpad` | `0x58000..0x79FFF` | **`136 KB` (`139,264 B`)** | OTA staging buffer — **hard compressed `.fw` ceiling** (`build_capscan.py` enforces `<= 139,000 B`) |
 | `trackpad` | `0x7A000..0x7BFFF` | `8 KB` | Unused (`0 B`) |
 | `stored_conf` | `0x7C000..0x7DFFF` | `8 KB` | Zlib-compressed `sword_config.json` (`~1.8 KB` used) |
 | `descriptors` | `0x7E000..0x7FFFF` | `8 KB` | USB descriptors (`360 B`) |
+
+### `capscan` Verified-Free Upper-SRAM Usage (`0x2001FC00..0x2001FF87`)
+
+Watchman v3 allocates only **`1,536 B`** to FreeRTOS's `shell` task stack (`0x200083C8..0x200089C7`). To keep **`>= 464 B`** of verified live stack headroom during high-rate `audio f` / `audio g` / `audio p` polling, `capscan` stores its runtime state, paced TX line buffer, and single-threaded shell scratch buffers in verified-free upper SRAM above `RF_MBOX` (`0x2001FC00`):
+
+- **`0x2001FC60..0x2001FC74`:** Cached boot DWT MHz (avoiding a 10 ms calibration sleep per `audio` call) and latched `RSTC_SR` reset cause.
+- **`0x2001FC7C`:** `RF_QUIET_FLAG` (`0x51554931`), silencing verbose `RF_IN[...]` TX traces during compact `audio g` / `audio f` polls while keeping full traces for manual `audio rf`.
+- **`0x2001FC80..0x2001FF87`:** `SHELL_SCRATCH` (`rf_snap`, `rf_rep48`, `ch`, `pad_q`, double-read `cirque_a`/`cirque_b`, and `line_buf` for paced `<= 62 B` `io_write` USB TX), reducing `capscan` peak stack usage to `152 B` on RF waits and `112 B` on paced TX (`>= 464 B` verified free after `90.25 min` continuous live soak).

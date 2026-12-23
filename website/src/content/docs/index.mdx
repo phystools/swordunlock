@@ -1,6 +1,6 @@
 ---
 title: SwordUnlock
-description: Pure-USB Pimax Sword hardware unlock, open-source 16-channel ATtiny1617 capacitive finger-tracking firmware (CAP1617v1), and 1000 Hz live telemetry visualizer
+description: Pure-USB dual-hand Pimax Sword hardware unlock, open-source 16-channel ATtiny1617 capacitive finger-tracking firmware (CAP1617v1), Windows GUI installer & 3D viewer, and native SteamVR OpenVR / OpenXR drivers
 ---
 
 <style>{`main .content-panel:first-of-type { display: none; }`}</style>
@@ -11,15 +11,15 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
   <img class="su-banner-logo su-fig-light" src="/swordunlock/assets/swordunlock-lockup-light.svg" alt="phystools | SwordUnlock" />
   <img class="su-banner-logo su-fig-dark" src="/swordunlock/assets/swordunlock-lockup-dark.svg" alt="phystools | SwordUnlock" />
   <p>
-    <strong>Pure-USB Pimax Sword (<code>SWORD_MB_R_DVT2</code>) hardware unlock, open-source 16-channel <code>ATtiny1617</code> capacitive finger-tracking firmware (<code>CAP1617v1</code>), and <code>1000 Hz</code> live telemetry visualizer.</strong><br />
-    Zero shell opening, zero soldering, zero third-party proprietary binaries. Full silicon-verified characterization of all <code>8</code> onboard chips, discovery of the hidden <code>nRF52832 ↔ ATtiny1617</code> UART0 bridge, and brick-proof open-source differential CVD finger tracking.
+    <strong>Pure-USB dual-hand Pimax Sword (<code>SWORD_MB_R_DVT2</code> &amp; <code>SWORD_MB_L</code>) hardware unlock, open-source 16-channel <code>ATtiny1617</code> finger-tracking firmware (<code>CAP1617v1</code>), self-contained Windows GUI installer &amp; 3D viewer, and native SteamVR OpenVR + OpenXR drivers.</strong><br />
+    Zero shell opening, zero soldering, zero third-party proprietary binaries. Full silicon-verified characterization of all <code>8</code> onboard chips on both hands, discovery of the hidden <code>nRF52832 ↔ ATtiny1617</code> UART0 bridge, and brick-proof differential CVD finger tracking.
   </p>
   <div class="su-cta-row">
+    <a class="su-btn su-btn--primary" href="/swordunlock/guides/app-and-vr-drivers/">Windows App &amp; VR Drivers &rarr;</a>
     <a class="su-btn su-btn--primary" href="/swordunlock/story/how-we-got-here/">How We Got Here &rarr;</a>
-    <a class="su-btn su-btn--primary" href="/swordunlock/guides/manual-setup/">Manual Setup &amp; Flashing &rarr;</a>
+    <a class="su-btn" href="/swordunlock/guides/manual-setup/">Manual Setup &amp; Flashing</a>
     <a class="su-btn" href="/swordunlock/hardware/board-architecture/">8-Chip Architecture</a>
     <a class="su-btn" href="/swordunlock/firmware/cap1617-capsense/">CAP1617v1 Firmware</a>
-    <a class="su-btn" href="/swordunlock/guides/visualizer-and-telemetry/">1000 Hz Visualizer</a>
     <a class="su-btn" href="https://github.com/phystools/swordunlock">GitHub &#8599;</a>
   </div>
 </div>
@@ -39,16 +39,16 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
     Capturing and disassembling all <code>16 KB</code> of <code>ATtiny1617</code> flash &amp; fuses over pure USB proved every Sword shipped with Pimax's <strong><code>1,620 B</code> <code>STK500v1</code> bootloader</strong> (<code>BOOTEND = 8</code>) and <strong>100% blank <code>0xFF</code> application flash</strong> at <code>0x0800..0x3FFF</code>.
   </Card>
   <Card title="Open-Source 16-Ch CAP1617v1 Firmware" icon="rocket">
-    <code>attiny1617_capsense.c</code> (<code>2,432 B</code>, <code>38 &times; 64 B</code> pages) scans all <code>15</code> hardware <code>ADC0</code>/<code>ADC1</code> PTC handle electrodes via <strong>differential rail-to-rail CVD</strong> plus <code>PB2</code> RC timing and a <strong><code>15 &times; 15</code> mutual-capacitance matrix</strong> in <code>~10.5 ms</code>.
+    <code>attiny1617_capsense.c</code> (<code>2,368 B</code>, <code>37 &times; 64 B</code> pages) scans all <code>15</code> hardware <code>ADC0</code>/<code>ADC1</code> handle electrodes via <strong>differential CVD</strong> with <strong>4&times; interleaved oversampling on CH4 (Menu) &amp; CH7 (System) (+6 dB SNR)</strong> and default floating guard (<code>cfg_guard = 1</code>) in <code>~13.3 ms</code>.
   </Card>
-  <Card title="Brick-Proof Hardware Protection" icon="approve-check">
-    Silicon fuse <code>BOOTEND = 8</code> hardware-protects the factory bootloader (<code>0x0000..0x07FF</code>), paired with an atomic <code>waddr &gt;= 0x0400</code> guard, <code>64/64 B</code> readback verification, and dual software/pin bootloader escapes.
+  <Card title="Windows App, 3D Viewer & VR Drivers" icon="laptop">
+    Self-contained <code>SwordUnlockSetup.exe</code> (zero Python/WSL at runtime) bundles a 60 FPS WPF dual-hand 3D viewer, NativeAOT <code>swordunlock_service.exe</code>, SteamVR <code>driver_swordunlock</code> (31-bone Index skeleton), and OpenXR <code>XR_EXT_hand_tracking</code> layer.
   </Card>
-  <Card title="1000 Hz IMU & 8x8 Cirque Matrix" icon="laptop">
-    Unlocks persistent <code>1000 Hz &plusmn;16 G</code> <code>MPU-6500</code> USB streaming (<code>0</code> drops), Cirque <code>1CA037</code> live <code>8 &times; 8</code> raw mutual-capacitance imaging (<code>~9.3 Hz</code>), thumb hover tuning (<code>trackpad_z_on = 1200</code>), and live <code>iCE40HX8K</code> register tapping.
+  <Card title="Hardened capscan & 99.997% Soak" icon="approve-check">
+    Single-chunk 8-byte <code>audio g</code> / <code>audio f</code> / <code>audio p</code> (CRC-8/SMBUS), <code>usb_rx_realign()</code> (<code>0 / 124,492</code> RX garbles), paced <code>&le; 62 B</code> TX, upper-SRAM scratch (<code>&ge; 464 B</code> stack headroom), <code>do_peek</code> <code>ERR_ADDR</code>, and <code>RSTC_SR</code> — verified <strong>99.9968%</strong> with <strong>0 restarts</strong> over <code>90.25 min</code> live SteamVR soak.
   </Card>
-  <Card title="4208 mV Li-Po Safety Guard" icon="warning">
-    Every config workflow enforces <code>charge_voltage_limit_mv = 4208</code> for the Sword's <code>4.20 V</code> Sony NP-BX1 cell (preventing stock Vive <code>4.40 V</code> LiHV overcharge) and <code>trigger = false</code> stability protection.
+  <Card title="Dual-Hand Verified & 4208 mV Guarded" icon="warning">
+    Verified on both <strong>Right (<code>SWORD_MB_R_DVT2</code>)</strong> and <strong>Left (<code>SWORD_MB_L</code>)</strong> hardware with automatic 180&deg; Left IMU calibration, mandatory per-serial backups, <code>4208 mV</code> Sony NP-BX1 charge guard, <code>trigger = false</code>, and brick-proof <code>BOOTEND = 8</code> protection.
   </Card>
 </CardGrid>
 
@@ -57,24 +57,34 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
 <img class="su-fig-light" src="/swordunlock/figures/fig1_journey_timeline_light.svg" alt="Six-stage pure-USB discovery timeline from HID debug shell to open-source ATtiny1617 finger tracking" />
 <img class="su-fig-dark" src="/swordunlock/figures/fig1_journey_timeline_dark.svg" alt="Six-stage pure-USB discovery timeline from HID debug shell to open-source ATtiny1617 finger tracking" />
 
-:::tip[Verified Hardware Measurements (Live `SWORD_MB_R_DVT2`)]
-- **Zero-Unknowns Board Audit:** `48/48` `ATSAMG55J19` pins, `95/95` `Lattice iCE40HX8K-CB132` BGA balls (via a `74.06 MHz` open-source Project IceStorm probe bitstream), `32/32` `nRF52832` GPIOs (`64 MHz` `nrfscan`), and `22/22` `ATtiny1617` I/Os verified directly on live silicon over pure USB.
+:::tip[Verified Hardware Measurements (Live `SWORD_MB_R_DVT2` &amp; `SWORD_MB_L`)]
+- **Dual-Hand Hardware Parity:** Both **Right (`SWORD_MB_R_DVT2`)** and **Left (`SWORD_MB_L`)** share the exact same 16-channel `ATtiny1617` electrode map, 90&deg; CW Cirque trackpad rotation, `MI_02` button bitmask, and `0x2001AEF4` SRAM pad address; Left's 180&deg;-flipped PCB IMU is handled automatically from each controller's onboard Watchman JSON.
+- **Zero-Unknowns Board Audit:** `48/48` `ATSAMG55J19` pins, `95/95` `Lattice iCE40HX8K-CB132` BGA balls (via a `74.06 MHz` Project IceStorm probe bitstream), `32/32` `nRF52832` GPIOs (`64 MHz` `nrfscan`), and `22/22` `ATtiny1617` I/Os verified directly on live silicon over pure USB.
 - **ATtiny1617 Live Silicon Fuses:** `OSCCFG = 0x02` (`10 MHz`), `SYSCFG0 = 0xF6` (`UPDI`), `BOOTEND = 0x08` (`2,048 B` protected), `LOCKBIT = 0xC5` (**unlocked**), signature `0x1E 0x94 0x20`.
-- **Live Telemetry Performance:** `1,001 pkts/s` unique `1000 Hz ±16 G` IMU (`0` overflows over `93,346` consecutive interrupts), `166.7 Hz` Cirque `1CA037` trackpad + `~9.3 Hz` `8×8` raw capacitance heatmap, and `~10.5 ms` full 16-channel `CAP1617v1` frame capture.
+- **Live Telemetry &amp; 90.25-Min Verified Soak:** `1,001 pkts/s` unique `1000 Hz ±16 G` IMU (`0` drops), and **`124,488 / 124,492` (`99.9968%`, `0.0321 bad / 1,000`, `0` RX garbles, `0` tears, `0` restarts)** across three consecutive 30-minute runs (60 min SteamVR closed + 30 min SteamVR open with `driver_lighthouse` active) over `1h 36m+` continuous uptime with `>= 464 B` FreeRTOS `shell` stack headroom.
 :::
 
 ## Quick Start
 
-:::note[One-Click Installer Status]
-A Windows one-click installer is currently staged locally for end-to-end hardware verification and is intentionally **not published yet**. Until verification completes, use the manual setup steps below.
+:::note[Windows Installer, VR Drivers &amp; Verification Status]
+`SwordUnlockSetup.exe`, `driver_swordunlock` (OpenVR), and `XR_API_LAYER_PHYSTOOLS_swordunlock_hand_tracking` (OpenXR) are built, passing **154 C# + C++ OpenVR/OpenXR tests**, and live-verified on attached Left hardware + real SteamVR (including the 90.25-minute closed &amp; open SteamVR soak). See **[Windows App, 3D Viewer &amp; VR Drivers](/swordunlock/guides/app-and-vr-drivers/)** for screenshots, settings, and the complete verified-vs-pending matrix (including pending GUI stock-unit unlock, physical base-station 6-DOF, VRChat, and post-battery-pop ATtiny CH4/CH7 AFTER RMS capture).
 :::
 
 <Tabs>
-  <TabItem label="Live 1000 Hz Visualizer (Zero Deps)">
+  <TabItem label="Build Windows App & Drivers">
     ```powershell
     git clone https://github.com/phystools/swordunlock.git
     cd swordunlock
 
+    # Builds firmware payloads (if missing), NativeAOT service, OpenVR & OpenXR drivers, runs 154+ tests, and packs dist\SwordUnlockSetup.exe
+    powershell -ExecutionPolicy Bypass -File build.ps1 -Test
+
+    # Preview the 3D live viewer with dual demo hands (no controller required)
+    .\dist\SwordUnlockSetup.exe --demo
+    ```
+  </TabItem>
+  <TabItem label="Live 1000 Hz Python Lab Viewer">
+    ```powershell
     # Runs on Python 3.10+ stdlib + native Windows HID (zero pip installs required!)
     python host/visualizer/sword_visualizer.py
     # Open http://127.0.0.1:8765
@@ -82,10 +92,10 @@ A Windows one-click installer is currently staged locally for end-to-end hardwar
   </TabItem>
   <TabItem label="Build & Flash CAP1617v1">
     ```powershell
-    # 1. Build open-source ATtiny1617 CAP1617v1 firmware (WSL + gcc-avr / binutils-avr)
+    # 1. Build open-source ATtiny1617 CAP1617v1 firmware (WSL + gcc-avr / binutils-avr -> 37 pages / 2,368 B)
     python firmware/attiny1617/build_attiny_capsense.py
 
-    # 2. Flash ATtiny1617 (0x0800..0x117F) atomically over pure USB & stream 16 electrodes
+    # 2. Flash ATtiny1617 (0x0800..0x113F) atomically over pure USB & stream 16 electrodes
     python host/swordunlock/flash_capsense.py
     ```
   </TabItem>

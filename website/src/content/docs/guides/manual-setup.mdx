@@ -1,10 +1,10 @@
 ---
 title: Manual Setup & Flashing
-description: Complete step-by-step guide to unlock Debug Config, protect your Sony NP-BX1 Li-Po battery, flash CAP1617v1 over pure USB, and stream live 16-channel finger data
+description: Step-by-step pure-USB manual workflow for both Left (SWORD_MB_L) and Right (SWORD_MB_R_DVT2) controllers — Debug Config, 4208 mV Li-Po guard, -Bw3 0x81020006 HWID migration, capscan/nrfscan, and 37-page CAP1617v1 flashing
 ---
 
-:::note[Automated One-Click Installer Pending Verification]
-A Windows one-click installer (`install.bat` / `install.ps1`) is staged locally for final end-to-end hardware verification and has intentionally **not** been pushed to the repository yet. Follow the clean manual workflow below in the meantime.
+:::note[Prefer the Windows GUI Installer &amp; VR Drivers?]
+A self-contained Windows GUI installer, native 60 FPS dual-hand 3D live viewer, SteamVR OpenVR driver, and OpenXR `XR_EXT_hand_tracking` layer (`SwordUnlockSetup.exe`) are now available — see **[Windows App, 3D Viewer &amp; VR Drivers](/swordunlock/guides/app-and-vr-drivers/)** (note that GUI stock-unit unlocking is still pending a first live run on an unmodded controller). Both **Right (`SWORD_MB_R_DVT2`)** and **Left (`SWORD_MB_L`)** controllers have been fully unlocked and verified over pure USB using the manual CLI workflow below.
 :::
 
 ---
@@ -29,18 +29,19 @@ python host/swordunlock/enter_debug_config.py
 
 ---
 
-## Step 2 — Back Up Your Factory Config &amp; Apply the `4208 mV` Li-Po Guard
+## Step 2 — Back Up Each Controller's Factory Config &amp; Apply the `4208 mV` Li-Po Guard
 
-Before flashing any firmware, **always** back up your controller's unique factory optical &amp; IMU calibration JSON using SteamVR's `lighthouse_console.exe`:
+Before flashing any firmware, **always** back up **each controller's own** unique factory optical &amp; IMU calibration JSON using SteamVR's `lighthouse_console.exe` (connect one controller at a time or select by `serial <LHR-...>`). **Never upload a Right controller's JSON onto a Left controller (or vice versa)** — Left (`SWORD_MB_L`) and Right (`SWORD_MB_R_DVT2`) have mirrored halo coordinates and a 180&deg;-flipped PCB IMU! Also verify battery voltage is **`>= 3450 mV`** before flashing.
 
 ```powershell
 & "C:\Program Files (x86)\Steam\steamapps\common\SteamVR\tools\lighthouse\bin\win32\lighthouse_console.exe"
-# Inside lighthouse_console:
+# Inside lighthouse_console (use explicit serial if multiple controllers are attached):
+#   serial <YOUR_SERIAL>
 #   downloadconfig sword_factory_backup.json
 #   quit
 ```
 
-To migrate cleanly to the `2018-11-09` (`0x81020006`) base profile with automatic calibration preservation, **`charge_voltage_limit_mv = 4208`**, **`trigger = false`**, persistent **`debug = true`**, **`1000 Hz ±16 G` IMU**, and **`trackpad_z_on = 1200`** thumb hover:
+To migrate cleanly to the `2018-11-09` (`0x81020006`) base profile with automatic per-hand calibration preservation, **`charge_voltage_limit_mv = 4208`**, **`trigger = false`**, persistent **`debug = true`**, **`1000 Hz ±16 G` IMU**, and **`trackpad_z_on = 1200`** thumb hover:
 
 ```powershell
 python host/swordunlock/switch_official_fw.py --to 2018-11-09
@@ -56,29 +57,39 @@ python host/swordunlock/switch_official_fw.py --status
 
 ## Step 3 — Build &amp; Flash the Pure-USB Bridge (`capscan` + `nrfscan`)
 
-Build both open-source bridge images using your local SteamVR base binaries and WSL (`gcc-arm-none-eabi`):
+Build both open-source bridge images using your local SteamVR base binaries and WSL (`gcc-arm-none-eabi`). `build_capscan.py` enforces Watchman v3's **`139,264 B` (`0x22000`) `scratchpad` staging partition ceiling** (`assert len(fw) <= 139000`) and enables single-chunk `audio g` / `audio f` compact scans, `RSTC_SR` reset diagnostics, and `do_peek` `ERR_ADDR` bounds checking:
 
 ```powershell
 # 1. Build ATSAMG55 capscan CLI hook & flash via SteamVR updater
 python firmware/samg55/build_capscan.py
 # Flash firmware/samg55/watchmanv3_app_20181109_capscan.fw with --target=application --force-update
 
-# 2. Build nRF52832 nrfscan v9 raw .bin & flash via SteamVR updater
+# 2. REQUIRED on a fresh stock controller (HWID 0x90030006):
+#    Flashing 2018-11-09 onto a stock 0x90030006 unit cleanly parks it in bootloader 28DE:2301
+#    because 0x90030006 is not in 2018-11-09's HWID table. Migrate HWID immediately:
+& "C:\Program Files (x86)\Steam\steamapps\common\SteamVR\tools\lighthouse\bin\win32\lighthouse_watchman_update.exe" -Bw3 0x81020006
+#    Controller reboots cleanly into 4-HID capscan (HWID 0x81020006, 4208 mV SAFE, FPGA v531).
+
+# 3. Build nRF52832 nrfscan v9 raw .bin & flash via SteamVR updater
 python firmware/nrf52832/build_nrfscan.py
 # Flash firmware/nrf52832/watchmanv3_module_nrfscan_raw.bin with --target=nrf52 --force-update
 ```
+
+:::caution[Never Flash `--target=bootloader`]
+Only ever pass `--target=application` (`ATSAMG55`) or `--target=nrf52` (`nRF52832`). Watchman v3's factory `28DE:2301` bootloader is your unbrickable safety net.
+:::
 
 ---
 
 ## Step 4 — Build &amp; Atomically Flash `ATtiny1617` (`CAP1617v1`)
 
-1. Compile `CAP1617v1` (`2,432 B`, `38 × 64 B` pages linked at `0x0800`):
+1. Compile `CAP1617v1` (**`2,368 B`**, **`37 × 64 B` pages** linked at `0x0800..0x113F`, with **4&times; interleaved CH4/CH7 oversampling** and **`cfg_guard = 1` active by default**):
    ```powershell
    python firmware/attiny1617/build_attiny_capsense.py
    ```
-2. Flash `ATtiny1617` over pure USB with hardware-guarded `64/64 B` page readback verification and run live 16-channel diagnostics:
+2. Flash `ATtiny1617` over pure USB with hardware-guarded `64/64 B` page readback verification and run live 16-channel diagnostics (~14–15 minutes on a blank chip; works identically on both Left and Right hands):
    ```powershell
-   # Stop sword_visualizer.py first so MI_03 is exclusively held during flashing
+   # Stop sword_visualizer.py and swordunlock_service.exe first so MI_03 is exclusively held during flashing
    python host/swordunlock/flash_capsense.py
    ```
 

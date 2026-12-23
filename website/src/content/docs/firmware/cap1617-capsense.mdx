@@ -5,7 +5,7 @@ description: Open-source 16-channel differential CVD and 15x15 mutual-capacitanc
 
 `firmware/attiny1617/attiny1617_capsense.c` (**`CAP1617v1`**) is a clean-room, open-source C firmware targeting the **Atmel/Microchip `ATtiny1617`** (`avrxmega3`, `24-VQFN`, `10 MHz` internal clock) linked directly at **`0x0800`** — immediately after Pimax's hardware-protected `BOOTEND = 8` factory `STK500v1` bootloader (`0x0000..0x07FF`).
 
-Compiled size is **`2,432 B`** (`38 × 64 B` aligned flash pages, `0x0800..0x117F`), leaving **`11,904 B`** (`11.6 KB`) of free flash headroom for custom filtering or on-chip skeletal gesture mapping.
+Compiled size is **`2,368 B`** (**`37 × 64 B` aligned flash pages**, `0x0800..0x113F`, `text = 2,314 B`, `bss = 5 B` — 1 page smaller than the original 38-page baseline), leaving **`11,968 B`** (`11.7 KB`) of free flash headroom for custom filtering or on-chip skeletal gesture mapping.
 
 ---
 
@@ -32,42 +32,76 @@ Why differential CVD excels on a battery-powered VR controller:
 
 ---
 
-## 2. All 16 Scanned Handle Electrodes (Hardware-Verified Map)
+## 2. Targeted 4&times; Interleaved Oversampling (`CH4` Menu &amp; `CH7` System)
 
-`CAP1617v1` scans every available I/O pin on the 24-VQFN `ATtiny1617` **without ever touching `PA0` (UPDI), `PA1` (TXD), `PA2` (RXD), or `PB3` (`BOOT_EN`)**. Empirical finger-sweep and button-press testing on live `SWORD_MB_R_DVT2` silicon (with `cfg_guard = 1` floating-neighbor mode, `0.3–1.8` count RMS noise) mapped every active electrode:
+Because the small Menu (`CH4`, `PA7`) and System (`CH7`, `PB1`) faceplate button pads have lower raw touch delta (`~24–47` counts vs `~260–730` on the Trigger and Grip pads), `CAP1617v1` applies targeted noise reduction while maintaining **100% `CAP1617v1` wire compatibility** and **exact 1.0&times; `uint16_t` output scale** (requiring zero changes to saved calibrations):
 
-| Channel | Pin | Hardware Engine | Resting pF | Peak Δ (Floating Guard) | Verified Physical Sensor |
-|---:|---|---|---:|---:|---|
-| `CH0` | `PA3` | `ADC0 AIN3` | `~3 pF` | `0` | Unused / NC |
-| **`CH1`** | **`PA4`** | **`ADC0 AIN4`** | **`22.7 pF`** | **`+375`** | **Index Finger / Trigger Capacitive Touch** |
-| `CH2` | `PA5` | `ADC0 AIN5` | `25.8 pF` | `+5` | Internal trace / shield (couples to `CH1`/`CH3`) |
-| `CH3` | `PA6` | `ADC0 AIN6` | `16.9 pF` | `+6` | Internal trace / shield (couples to `CH2`/`CH4`) |
-| **`CH4`** | **`PA7`** | **`ADC0 AIN7`** | **`30.8 pF`** | **`+47`** | **Menu Button Capacitive Touch** |
-| **`CH5`** | **`PB5`** | **`ADC0 AIN8`** | **`12.7 pF`** | **`+86`** | **Pinky Finger** *(paired with `CH8` & `CH14`)* |
-| **`CH6`** | **`PB4`** | **`ADC0 AIN9`** | **`15.1 pF`** | **`+672`** | **Middle Finger / Side Grip Capacitive Touch** |
-| **`CH7`** | **`PB1`** | **`ADC0 AIN10`** | **`33.9 pF`** | **`+42`** | **System Button Capacitive Touch** |
-| **`CH8`** | **`PB0`** | **`ADC0 AIN11`** | **`19.2 pF`** | **`+75`** | **Pinky Finger** *(paired with `CH5` & `CH14`)* |
-| **`CH9..CH13`** | **`PC0..PC4`** | **`ADC1 AIN6..10`** | **`15.3–17.2 pF`** | **`+58..+92`** | **Ring Finger (5-segment analog curl strip)** |
-| **`CH14`** | **`PC5`** | **`ADC1 AIN11`** | **`14.2 pF`** | **`+52`** | **Lower Pinky / Palm Edge** (`2.25×` boost in floating guard) |
-| `CH15` | `PB2` | `10 MHz` RC Loop | — | `0` | Unused / tied HIGH |
-| *(Thumb)* | `SPI1 PA28` | Cirque `1CA037` | 8×8 AFE | Digital + raw `Z` | **Thumb Capacitive Trackpad** (`MI_02` bit 20) |
+- **4&times; Interleaved CVD Accumulation on `CH4` &amp; `CH7`:** During every `'S'` scan, `CH4` and `CH7` each run **4 CVD passes** (`4 × cfg_nsamp = 32` CVD cycles at default `cfg_nsamp = 8`) accumulated in `uint32_t` and rounded back via `(acc + 2) >> 2`. This halves uncorrelated RMS noise (**+6 dB SNR**) and decorrelates periodic EMI (such as `1 kHz` USB SOF bursts). `'D'` diagnostic queries on `CH4`/`CH7` likewise average 4 passes of `vA`/`vB`.
+- **Interleaved Slot Schedule (UART-Timeout Safe):** Extra passes are spread across scan slots (`CH7` at slots `i = 0, 5, 6, 7`; `CH4` at slots `i = 1, 2, 3, 4`) so no single slot runs more than 2 CVD passes (`<= 0.90 ms` worst-case inter-byte UART gap, well under `nrfscan.c`'s `2,000 µs` `do_hw_uart0` timeout). Total 16-channel `'S'` scan time is **`~13.3 ms`** at `10 MHz`.
+- **Floating Guard Active by Default (`cfg_guard = 1`):** Inactive neighboring electrodes float immediately out of reset (`0.3–1.8` count baseline RMS noise and `1.11×–2.25×` Ring/Pinky boost without needing a host `'C'` command first; `'C'` still toggles `0`/`1` live).
+- **`PB2` (`CH15`) Idle Input-Buffer Disable:** Sets `PORTB.PIN2CTRL = 0x04` (`ISC = INPUT_DISABLE`) in `electrodes_idle()` and after `measure_pb2_rc()` to suppress floating CMOS buffer noise right next to `PB1` (`CH7`).
+
+### Live `CH4` / `CH7` Noise &amp; Timing Metrics
+
+| Metric | Target / Design | Measured Result (`SWORD_MB_L`) |
+|---|---|---|
+| Image size (`attiny1617_capsense_64p.bin`) | `&lt;= 38` pages (`2,432 B`) | **`2,368 B` (`37 × 64 B` pages, `text=2,314 B`)** |
+| Estimated `'S'` frame scan / max inter-byte gap | `&lt;= 15 ms` / `&lt; 2.0 ms` | **`~13.3 ms`** / **`<= 0.90 ms`** (10 MHz, `cfg_nsamp=8`; `capscan` `first_poll = 14 ms`) |
+| `CH4` (Menu) resting RMS — **BEFORE** (100 frames, `guard=1`) | Baseline | **`mean = 12,069.35`**, **`RMS = 2.03`** (`ptp = 13`; as-is `RMS = 1.62`, `ptp = 10`) |
+| `CH7` (System) resting RMS — **BEFORE** (100 frames, `guard=1`) | Baseline | **`mean = 12,889.62`**, **`RMS = 1.97`** (`ptp = 12`; as-is `RMS = 1.94`, `ptp = 10`) |
+| `CH4` / `CH7` **AFTER** RMS &amp; reset-default `cfg_guard = 1` | ~2&times; RMS drop (+6 dB SNR) | *Pending 2 s physical NP-BX1 battery pop &amp; resume on bench unit* |
 
 ---
 
-## 3. Pure-USB 4-Hop Pipeline & Wire Protocol
+## 3. All 16 Scanned Handle Electrodes (Verified Identical on Right &amp; Left)
+
+`CAP1617v1` scans every available I/O pin on the 24-VQFN `ATtiny1617` **without ever touching `PA0` (UPDI), `PA1` (TXD), `PA2` (RXD), or `PB3` (`BOOT_EN`)**. Empirical finger-sweep and button-press testing on **both Right (`SWORD_MB_R_DVT2`) and Left (`SWORD_MB_L`)** live silicon (with `cfg_guard = 1` floating-neighbor mode) confirmed the **exact same 16-channel pad map on both hands**:
+
+| Channel | Pin | Hardware Engine | Resting pF | Right Peak Δ | Left Peak Δ | Verified Physical Sensor (Both Hands Identical) |
+|---:|---|---|---:|---:|---:|---|
+| `CH0` | `PA3` | `ADC0 AIN3` | `~3 pF` | `0` | `+8` | Unused / NC |
+| **`CH1`** | **`PA4`** | **`ADC0 AIN4`** | **`22.7 pF`** | **`+375`** | **`+264`** | **Index Finger / Trigger Capacitive Touch** |
+| `CH2` | `PA5` | `ADC0 AIN5` | `25.8 pF` | `+5` | `+0.4` | Internal trace / shield (couples to `CH1`/`CH3`) |
+| `CH3` | `PA6` | `ADC0 AIN6` | `16.9 pF` | `+6` | `+9` | Internal trace / shield (couples to `CH2`/`CH4`) |
+| **`CH4`** | **`PA7`** | **`ADC0 AIN7`** | **`30.8 pF`** | **`+47`** | **`+45.5`** | **Menu Button Capacitive Touch** *(4&times; oversampled)* |
+| **`CH5`** | **`PB5`** | **`ADC0 AIN8`** | **`12.7 pF`** | **`+86`** | **`+77.1`** | **Pinky Finger** *(paired with `CH8` &amp; `CH14`)* |
+| **`CH6`** | **`PB4`** | **`ADC0 AIN9`** | **`15.1 pF`** | **`+672`** | **`+731.8`** | **Middle Finger / Side Grip Capacitive Touch** |
+| **`CH7`** | **`PB1`** | **`ADC0 AIN10`** | **`33.9 pF`** | **`+42`** | **`+24.0`** | **System Button Capacitive Touch** *(4&times; oversampled)* |
+| **`CH8`** | **`PB0`** | **`ADC0 AIN11`** | **`19.2 pF`** | **`+75`** | **`+60.0`** | **Pinky Finger** *(paired with `CH5` &amp; `CH14`)* |
+| **`CH9..CH13`** | **`PC0..PC4`** | **`ADC1 AIN6..10`** | **`15.3–17.2 pF`** | **`+58..+92`** | **`+50..+80`** | **Ring Finger (5-segment analog curl strip)** |
+| **`CH14`** | **`PC5`** | **`ADC1 AIN11`** | **`14.2 pF`** | **`+52`** | **`+53.0`** | **Lower Pinky / Palm Edge** (`2.25×` boost in floating guard) |
+| `CH15` | `PB2` | `10 MHz` RC Loop | — | `0` | `0` | Unused / tied HIGH *(input buffer disabled when idle)* |
+| *(Thumb)* | `SPI1 PA28` | Cirque `1CA037` | 8&times;8 AFE | `hover_z 60..960` | `hover_z 60..960` | **Thumb Capacitive Trackpad** (`0x2001AEF4` 90&deg; CW + `MI_02` bit 20) |
+
+---
+
+## 4. Pure-USB 4-Hop Pipeline &amp; Wire Protocol
 
 `CAP1617v1` is strictly **polled (zero unsolicited TX)** over `USART0` Alternate (`PA1`/`PA2`, `38,400 bps` 8N1) so it never congests `nRF52832` `P0.24` or interferes with bootloader handshakes:
 
 <img class="su-fig-light" src="/swordunlock/figures/fig3_usb_bridge_chain_light.svg" alt="Pure-USB 4-hop capacitive telemetry pipeline and 37-byte response frame" />
 <img class="su-fig-dark" src="/swordunlock/figures/fig3_usb_bridge_chain_dark.svg" alt="Pure-USB 4-hop capacitive telemetry pipeline and 37-byte response frame" />
 
+### `ATtiny1617` Serial Commands (`USART0` `38,400 bps` 8N1)
+
 | Command Byte(s) | Function | Response Format |
 |---|---|---|
 | `'?'` (`0x3F`) | Identify firmware | `"CAP1617v1\n"` (`10 B`) |
-| `'S'` (`0x53`) | Full 16-channel differential self-cap CVD scan (`~10.5 ms`) | `37 B`: `[0xAA, 0x55, seq, 16, u16_le × 16, xor_crc]` |
+| `'S'` (`0x53`) | Full 16-channel differential self-cap CVD scan (`~13.3 ms` w/ 4&times; CH4/CH7 oversampling) | `37 B`: `[0xAA, 0x55, seq, 16, u16_le × 16, xor_crc]` |
 | `'M'` (`0x4D`), `tx` (`0..14`) | `15 × 15` mutual-capacitance row scan (drives `tx` rail-to-rail, samples all 15 RX electrodes) | `35 B`: `[0xAA, 0x56, tx, 15, u16_le × 15, xor_crc]` |
-| `'D'` (`0x44`), `ch` (`0..14`) | Single-electrode raw diagnostic (`vA`, `vB`, `vDC`, `PORTA/B/C.IN`) for direct `pF` estimation | `14 B`: `[0xAA, 0x57, ch, 0, vA:u16, vB:u16, vDC:u16, PA, PB, PC, xor_crc]` |
-| `'C'` (`0x43`), `N`, `ctrlc`, `sc`, `grd` | Live runtime ADC tuning (`oversamples`, `SAMPCAP`/`PRESC`, `SAMPCTRL`, inactive-channel grounding vs floating) | `6 B`: `[0xAA, 0x58, N, ctrlc, sc, grd]` |
+| `'D'` (`0x44`), `ch` (`0..14`) | Single-electrode raw diagnostic (`vA`, `vB`, `vDC`, `PORTA/B/C.IN`; 4&times; averaged on `CH4`/`CH7`) | `14 B`: `[0xAA, 0x57, ch, 0, vA:u16, vB:u16, vDC:u16, PA, PB, PC, xor_crc]` |
+| `'C'` (`0x43`), `N`, `ctrlc`, `sc`, `grd` | Live runtime ADC tuning (`oversamples`, `SAMPCAP`/`PRESC`, `SAMPCTRL`, inactive-channel floating `1` vs grounded `0`) | `6 B`: `[0xAA, 0x58, N, ctrlc, sc, grd]` |
 | `'B'` (`0x42`), `0xEE`, `0x55` | Software bootloader escape (`RSTCTRL.SWRR = 1`) | Reboots straight into factory `STK500v1` bootloader |
+
+### `ATSAMG55` `capscan` Compact Host Commands (`MI_03` `0x76`)
+
+On the USB host side, `firmware/samg55/capscan.c` accelerates the 4-hop bridge with single-chunk 8-byte commands (no multi-chunk `32 ms` split required), **`usb_rx_realign()`** (eliminating Valve's 256-byte linear-`memcpy` RX ring wrap bug — `0 / 124,492` RX garbles), **`usb_tx_paced()`** (`<= 62 B` paced `io_write` chunks eliminating HID TX drops), dynamic `rf_xfer_wait` (`first_poll = 14 ms` for `sub=13`, `28 ms` ceiling), `RF_QUIET_FLAG` (`0x2001FC7C`), cached boot MHz, and **CRC-8/SMBUS (`poly=0x07, init=0x00`)**:
+
+| Command (`8 B` w/ `\r`) | Reply Format | Verified Behavior |
+|---|---|---|
+| `audio g` | `G <seq:2h> <fingers:64h> <crc8:2h>\r\n` (`74 B`, 2 paced pkts; or `G ERR\r\n`) | Auto-primes `'S'` on cold boot; returns `32 B` (`16 × u16_le`) over 34-byte CRC `[0x47, seq] + fingers` |
+| `audio f` | `F <seq:2h> <fingers:64h> <pad:128h> <crc8:2h>\r\n` (`203 B`, 4 paced pkts; or `F ERR\r\n`) | Same `32 B` fingers + tear-free double-read Cirque `0x2001AEF4` quantized as `64 × int8` (`clamp(val / 4, -128, 127)`) over 98-byte CRC `[0x46, seq] + fingers + pad` |
+| `audio p` | `P <pad:128h> <crc8:2h>\r\n` (`135 B`, 3 paced pkts; or `P ERR\r\n`) | Pad-only tear-free Cirque `0x2001AEF4` over 65-byte CRC `[0x50] + pad` (zero RF traffic; **`23.0 Hz`**, **`99.9968%`** valid across `124,492` frames over `90.25 min` live soak) |
+| `audio info` | `CAPSCAN v1 \| MCLK=120 MHz\nRSTC_SR=0x... (rsttyp=...)\n` | Prints cached boot clock and latched hardware reset cause (`RSTC_SR`) |
 
 In addition to `'B' 0xEE 0x55`, `CAP1617v1` continuously monitors `PB3` (`nRF52 P0.08`): holding `PB3` LOW for `> 60 ms` immediately triggers `RSTCTRL.SWRR = 1` back into Pimax's factory bootloader.

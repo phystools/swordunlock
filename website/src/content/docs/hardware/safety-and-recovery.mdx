@@ -1,9 +1,9 @@
 ---
 title: Safety, Li-Po Guard & Recovery
-description: Hardware battery voltage protection (4208 mV Li-Po guard), forbidden ATSAMG55 pins, brick-proof ATtiny1617 flashing, and 1-command rollback to stock firmware
+description: Hardware 4208 mV Li-Po guard, per-hand calibration locks, -Bw3 0x81020006 HWID migration, capscan stack & scratchpad hardening, persisted 15-min crash cooldown, and recovery to stock firmware
 ---
 
-Hardware hacking is only fun when your controller stays healthy. Every tool in **SwordUnlock** enforces hardware-verified guardrails learned directly on live `SWORD_MB_R_DVT2` silicon.
+Hardware hacking is only fun when your controller stays healthy. Every tool in **SwordUnlock** enforces hardware-verified guardrails learned directly on live **Right (`SWORD_MB_R_DVT2`)** and **Left (`SWORD_MB_L`)** silicon.
 
 ---
 
@@ -33,7 +33,15 @@ And `sword_visualizer.py` continuously polls `bq27520` / `bq24297` telemetry and
 
 ---
 
-## 2. Why `"trigger": false` Is Mandatory
+## 2. Per-Hand Calibration Lock, Battery Pre-Flight &amp; `-Bw3 0x81020006` HWID Migration
+
+- **Never cross-flash Left and Right JSONs:** Every controller's factory Watchman JSON carries unique optical photodiode calibration (`modelPoints`) and hand-specific IMU axes (`SWORD_MB_L`'s PCB IMU is rotated 180&deg; relative to `SWORD_MB_R_DVT2`). `SwordUnlockSetup.exe` archives immutable read-only per-serial backups under `%LOCALAPPDATA%\SwordUnlock\backups` (which survive uninstall) and verifies both serial and `tracked_controller_role` (`left_hand` vs `right_hand`) before every write.
+- **Battery Pre-Flight (`>= 3450 mV`):** Flashing is blocked if battery voltage is below `3450 mV` (a deeply discharged Sony NP-BX1 cell recovers above `3500 mV` in 1–2 minutes over USB).
+- **Expected `28DE:2301` Stop &amp; Required `-Bw3 0x81020006` Migration:** When flashing `2018-11-09` (`capscan`) onto a fresh stock `0x90030006` controller, Watchman cleanly parks in its red-flashing `28DE:2301` bootloader because `0x90030006` is not in `2018-11-09`'s HWID table. Running `lighthouse_watchman_update.exe -Bw3 0x81020006` immediately migrates the board ID and boots cleanly into 4-HID `capscan` (`4208 mV` safe, `FPGA v531`).
+
+---
+
+## 3. Why `"trigger": false` Is Mandatory
 
 Factory Pimax Sword SPI flash contains `"trigger": true`, **but** factory internal MCU `stored_conf` (`0x7C000`) was left empty (`2 B`), so retail controllers actually booted with `trigger = FALSE`.
 
@@ -41,7 +49,7 @@ When `uploadconfig` populates `stored_conf` with `"trigger": true`, `PB1` (`ADC_
 
 ---
 
-## 3. Forbidden `MI_03` Commands & Pins
+## 4. Forbidden `MI_03` Commands &amp; Pins
 
 The interactive safe shell inside `sword_visualizer.py` automatically blocks these dangerous commands and pins:
 
@@ -57,24 +65,44 @@ The interactive safe shell inside `sword_visualizer.py` automatically blocks the
 
 ---
 
-## 4. Brick-Proof `ATtiny1617` Architecture
+## 5. `capscan` Firmware Hardening &amp; Persisted Crash Cooldown
 
-Flashing `CAP1617v1` onto the `ATtiny1617` is protected by **three independent layers**:
+Live soak testing uncovered and resolved five stability hazards in the Watchman v3 debug shell path:
+
+1. **Valve USB `0x76` RX Ring Wrap Bug (`usb_rx_realign()`):** Disassembly of Watchman `2018-11-09` (`0x41af30`) revealed a non-wrapping linear `memcpy` into a 256-byte USB RX ring, causing an exact `1/32` (`3.125%`) stale-2-byte echo garble on unaligned 8-byte commands. Atomically resetting `rx_head = rx_tail = 0` under `cpsid i` when `rx_count == 0` cut live RX garbles to **`0 / 124,492` (`0.0000%`)**.
+2. **Paced `<= 62 B` USB `0x76` TX (`usb_tx_paced()`):** Stock `cli_putc` feeds 1 byte at a time and silently drops 62-byte staged TX buffers when Windows EP `0x82` polling jitters. Formatting compact lines in upper SRAM and sending paced `<= 62 B` `io_write(4, ...)` chunks (waiting on `usb_hid_tx_ready() && HID_TX_STAGED == 0` with `wdt_pet(); osDelay(1)`) delivered **`124,488 / 124,492` valid CRC-8 frames (`99.9968%`, `0.0321 bad / 1,000`, `0` restarts)** across **90.25 minutes** of continuous SteamVR-closed and SteamVR-open live soak.
+3. **FreeRTOS `1,536 B` `shell` Stack Overflow Fix:** Moving single-threaded `capscan` scratch and TX line buffers into verified-free upper SRAM (`0x2001FC80..0x2001FF87`), marking subcommands `noinline`, and adding `RF_QUIET_FLAG` (`0x2001FC7C`) keeps **`>= 464 B`** of untouched `0xA5A5A5A5` stack headroom verified after `90.25 min` continuous live polling.
+4. **`139,264 B` `scratchpad` Partition Guard &amp; `do_peek` / `RSTC_SR` Safety:**
+   - Watchman v3 stages compressed `.fw` updates inside its `136 KB` (`139,264 B`, `0x58000..0x79FFF`) `scratchpad` partition. `build_capscan.py` compiles with `-ffunction-sections -fdata-sections -Wl,--gc-sections` and enforces `assert len(fw) <= 139000` (current build: `138,900 B`, `364 B` under ceiling).
+   - `audio peek` rejects any unaligned, invalid, or out-of-bounds address/length with `ERR_ADDR` instead of faulting, and pets the watchdog (`wdt_pet()` + `osDelay(1)`) alongside `rf_xfer_wait` (`first_poll = 14 ms`) and `do_rf_raw`.
+   - `audio info` reports the latched hardware reset register `RSTC_SR=0x... (rsttyp=...)` alongside cached boot `MCLK`.
+5. **Persisted 15-Minute Pad-Polling Cooldown (`pad_health.json`):** If a controller ever restarts unexpectedly while polling the Cirque `8 × 8` pad matrix, `core/Telemetry.cs` writes per-serial cooldown state (`pad_pause_until_utc`, `crash_count`, `last_rstc_sr`) atomically to `%LOCALAPPDATA%\SwordUnlock\pad_health.json`. Pad-matrix reads pause for 15 minutes — surviving app and service restarts — while fingers (`audio g`), buttons, and trackpad touch continue normally.
+
+---
+
+## 6. Brick-Proof `ATtiny1617` Architecture
+
+Flashing `CAP1617v1` onto the `ATtiny1617` is protected by **four independent layers**:
 
 1. **Silicon Hardware Fuse (`BOOTEND = 0x08`):** The `ATtiny1617` hardware memory controller physically blocks any `NVMCTRL` write or erase inside `0x0000..0x07FF`, making it impossible to corrupt Pimax's factory `STK500v1` bootloader over UART.
 2. **Atomic `nrfscan v9` Page Guard (`sub = 0x14`):** Rejects any word address `< 0x0400` (`byte addr < 0x0800`), performs each 64-byte `STK500v1` load/program/verify sequence locally on the 64 MHz `nRF52832` (immune to USB jitter), and requires `64 / 64` bit-exact readback match per page.
-3. **Dual Bootloader Escape in `CAP1617v1`:**
+3. **Reverse-Order Page Flashing (`N-1` down to `0`) &amp; Echo Verification:** Both `core/CapLink.cs` and `host/swordunlock/flash_capsense.py` verify every echoed command character before sending `CR` and program flash pages in **reverse order** — writing Page 0 (`0x0800`, the entry vector) **last** — so an interrupted USB session can never strand a half-written app at `0x0800` (resuming skips already-verified pages automatically).
+4. **Dual Bootloader Escape in `CAP1617v1`:**
    - **Software escape:** Send `0x42 0xEE 0x55` (`'B' 0xEE 0x55`) to trigger `RSTCTRL.SWRR = 1`.
    - **Hardware-pin escape:** Hold `nRF52 P0.08` (`ATtiny PB3`) LOW for `> 60 ms` — `CAP1617v1` polls `PB3` in its main loop and resets straight back into the factory `STK500v1` bootloader!
 
 ---
 
-## 5. One-Command Recovery to Stock Valve Firmware
+## 7. Recovery &amp; Rollback to Stock Valve Firmware
 
-Every chip modified by SwordUnlock can be returned to exact unmodified factory firmware in seconds using your local SteamVR installation:
+In **`SwordUnlockSetup.exe`**, the **Tools** tab provides two built-in recovery actions:
+- **Recover (`Controller stuck in bootloader mode`):** Sends `-Rw3` first (reboots into normal firmware without writing anything) and only writes `-Bw3 0x81020006` if the controller remains stuck in `28DE:2301` for 8 unbroken seconds *(GUI button tested across 5 simulated scenarios; manual `-Rw3` verified on live hardware)*.
+- **Return to factory firmware:** Restores Valve's `2018-05-18` main firmware and your controller's own backed-up calibration while intentionally keeping the **`4208 mV` Li-Po charge guard** enabled (and leaves the radio chip untouched; optional checkbox puts `ATtiny1617` back into its factory bootloader).
+
+Every chip modified by SwordUnlock can also be restored from the command line using your local SteamVR installation:
 
 ```powershell
-# 1. If stuck in red-flashing bootloader (28DE:2301), reboot or set HWID:
+# 1. If stuck in red-flashing bootloader (28DE:2301), reboot without writing (or migrate HWID with -Bw3 0x81020006):
 & "C:\Program Files (x86)\Steam\steamapps\common\SteamVR\tools\lighthouse\bin\win32\lighthouse_watchman_update.exe" -Rw3
 
 # 2. Restore exact factory iCE40HX8K v2.19 (v531) FPGA bitstream:

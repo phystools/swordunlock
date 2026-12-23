@@ -151,6 +151,114 @@ def load_imu_cal() -> dict[str, Any]:
         return parse_imu_cal(None)
 
 
+_RE_COMPACT_G = re.compile(r"(?:^|[\r\n])G ([0-9a-fA-F]{2}) ([0-9a-fA-F]{64}) ([0-9a-fA-F]{2})(?=[ \t]*(?:[\r\n]|$))")
+_RE_COMPACT_F = re.compile(
+    r"(?:^|[\r\n])F ([0-9a-fA-F]{2}) ([0-9a-fA-F]{64}) ([0-9a-fA-F]{128}) ([0-9a-fA-F]{2})(?=[ \t]*(?:[\r\n]|$))"
+)
+_RE_COMPACT_P = re.compile(r"(?:^|[\r\n])P ([0-9a-fA-F]{128}) ([0-9a-fA-F]{2})(?=[ \t]*(?:[\r\n]|$))")
+_RE_RSTC_SR = re.compile(r"RSTC_SR\s*=\s*0x([0-9a-fA-F]{1,8})(?:\s*\(\s*rsttyp\s*=\s*(\d+)\s*\))?", re.IGNORECASE)
+_RE_UNKNOWN_CAPSCAN_SUB = re.compile(r"(?:^|[\r\n])Unknown capscan cmd:[ \t]*([a-zA-Z])(?=[ \t]*(?:[\r\n]|$))")
+
+
+def is_single_chunk_garbled(cmd: str, text: str) -> bool:
+    """Detect Watchman USB RX stale-byte echo garbles (e.g. `ekaudio f` -> `Unknown Command`, `audio fek`)."""
+    if not cmd or not text:
+        return False
+    m_nl = re.search(r"[\r\n]", text)
+    if not m_nl:
+        return False
+    first = text[: m_nl.start()].lstrip("# \t")
+    if not first or first == cmd or first.lower().startswith("unknown "):
+        return False
+    return ("Unknown Command" in text) or ("Unknown capscan cmd:" in text)
+
+
+def is_unsupported_compact_reply(text: str, sub: str) -> bool:
+    """Return True only for an exact, ungarbled capscan v1 refusal (`Unknown capscan cmd: f` / `g`)."""
+    m = _RE_UNKNOWN_CAPSCAN_SUB.search(text)
+    if not m or m.group(1).lower() != sub.lower():
+        return False
+    before = text[: m.start()].strip().lstrip("#").strip()
+    return before == "" or before.lower() == f"audio {sub.lower()}"
+
+
+def crc8_smbus(data: bytes) -> int:
+    """CRC-8/SMBUS (poly=0x07, init=0x00, no reflect, no xorout), matching capscan audio f/g."""
+    crc = 0
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = (((crc << 1) ^ 0x07) & 0xFF) if (crc & 0x80) else ((crc << 1) & 0xFF)
+    return crc
+
+
+def rotate_cirque_cw(raw_grid: list[int]) -> list[int]:
+    """Rotate raw 8x8 Cirque SRAM matrix 90 deg CW to match physical controller orientation."""
+    grid = [0] * 64
+    for r in range(8):
+        for c in range(8):
+            grid[c * 8 + (7 - r)] = raw_grid[r * 8 + c]
+    return grid
+
+
+def is_cirque_interference(grid: list[int]) -> bool:
+    """Detect occasional striped negative-dominant Cirque interference frames."""
+    up = sum(v for v in grid if v > 35)
+    down = sum(-v for v in grid if v < -35)
+    return down > 300 and down > up * 0.8
+
+
+def parse_rstc_sr(text: str) -> tuple[int, int] | None:
+    """Parse `RSTC_SR=0x... (rsttyp=...)` from `audio info` output."""
+    m = _RE_RSTC_SR.search(text)
+    if not m:
+        return None
+    raw = int(m.group(1), 16)
+    typ = int(m.group(2)) if m.group(2) is not None else ((raw >> 8) & 7)
+    return raw, typ
+
+
+def parse_compact_g(text: str) -> tuple[int, list[int]] | None:
+    """Parse single-chunk `audio g` line and verify CRC-8 over [0x47, seq] + fingers[0..31]."""
+    m = _RE_COMPACT_G.search(text)
+    if not m:
+        return None
+    seq = int(m.group(1), 16)
+    fingers_bytes = bytes.fromhex(m.group(2))
+    want_crc = int(m.group(3), 16)
+    if crc8_smbus(bytes([0x47, seq]) + fingers_bytes) != want_crc:
+        return None
+    return seq, list(struct.unpack("<16H", fingers_bytes))
+
+
+def parse_compact_f(text: str) -> tuple[int, list[int], list[int]] | None:
+    """Parse single-chunk `audio f` line, verify CRC-8 over [0x46, seq] + fingers + pad, restore val*4 & rotate 90 deg CW."""
+    m = _RE_COMPACT_F.search(text)
+    if not m:
+        return None
+    seq = int(m.group(1), 16)
+    fingers_bytes = bytes.fromhex(m.group(2))
+    pad_bytes = bytes.fromhex(m.group(3))
+    want_crc = int(m.group(4), 16)
+    if crc8_smbus(bytes([0x46, seq]) + fingers_bytes + pad_bytes) != want_crc:
+        return None
+    raw_grid = [b * 4 for b in struct.unpack("<64b", pad_bytes)]
+    return seq, list(struct.unpack("<16H", fingers_bytes)), rotate_cirque_cw(raw_grid)
+
+
+def parse_compact_p(text: str) -> list[int] | None:
+    """Parse single-chunk `audio p` pad-only line, verify CRC-8 over [0x50] + pad, restore val*4 & rotate 90 deg CW."""
+    m = _RE_COMPACT_P.search(text)
+    if not m:
+        return None
+    pad_bytes = bytes.fromhex(m.group(1))
+    want_crc = int(m.group(2), 16)
+    if crc8_smbus(bytes([0x50]) + pad_bytes) != want_crc:
+        return None
+    raw_grid = [b * 4 for b in struct.unpack("<64b", pad_bytes)]
+    return rotate_cirque_cw(raw_grid)
+
+
 class MahonyAHRS:
     """Lightweight 1000 Hz 6-DOF Mahony quaternion filter in OpenVR +Y-up / -Z-forward controller frame."""
 
@@ -321,6 +429,9 @@ class SwordLiveState:
         self.attiny_cap_status = "Idle (toggle ON once CAP1617v1 is flashed)"
         self._attiny_tx_primed = False
         self._attiny_guard_synced = False
+        self.capscan_compact = False
+        self.last_rstc_sr: str | None = None
+        self._cirque_odd = 0
 
         # Battery / status + Cross-Firmware Translation Bridge
         self.bridge = SwordFirmwareBridge()
@@ -359,6 +470,8 @@ class SwordLiveState:
             time.sleep(0.4)
             read_packets(self.h3, 0.15)
             prof = self.bridge.detect(self.h3)
+            if prof.is_20181109:
+                self._detect_capscan_locked()
             # Restore physical green LED (uses PA0/PA1/PA23 GPIO bridge on 2018-11-09!)
             self.bridge.set_led_rgb(self.h3, self.led_hex)
         # Read onboard Watchman JSON AFTER waking PM:0 (retry up to 3x so Left/Right IMU extrinsics always load!)
@@ -370,9 +483,11 @@ class SwordLiveState:
             time.sleep(0.15)
         self.refresh_battery()
         self.refresh_fpga(once_static=True)
+        rstc_note = f" | {self.last_rstc_sr}" if self.last_rstc_sr else ""
+        cap_note = " | compact audio f/g" if self.capscan_compact else ""
         self.last_log = (
             f"Connected to {prof.serial} ({self.cal.get('role', '?')}) | FW {prof.app_date[:10]} ({prof.app_ver_hex}) | "
-            f"HWID {prof.hwid} ({prof.board_name}) | Bridge Active"
+            f"HWID {prof.hwid} ({prof.board_name}){cap_note}{rstc_note} | Bridge Active"
         )
 
         threading.Thread(target=self._imu_loop, daemon=True, name="imu-1000hz").start()
@@ -606,29 +721,13 @@ class SwordLiveState:
             kernel32.CloseHandle(ev)
             kernel32.CloseHandle(h2)
 
-    def _poll_cirque_sram_once(self) -> bool:
-        """Read live 8x8 processed Cirque 1CA037 capacitance matrix (0x2001AEF4) on 2018-11-09 capscan."""
-        with self.mi03_lock:
-            out = self._attiny_rf_cmd("audio peek 0x2001aef4 32", 0.055)
-        words: list[int] = []
-        for line in out.splitlines():
-            m = re.match(r"^\s*2001a[ef][0-9a-f]{2}:\s+([0-9a-f\s]+)", line.strip(), re.IGNORECASE)
-            if m:
-                for tok in m.group(1).split():
-                    if len(tok) == 8:
-                        words.append(int(tok, 16))
-        if len(words) < 32:
-            return False
-        raw_grid: list[int] = []
-        for w in words[:32]:
-            lo, hi = struct.unpack("<hh", struct.pack("<I", w))
-            raw_grid.append(lo)
-            raw_grid.append(hi)
-        # Rotate 8x8 grid 90 deg CW to match physical controller orientation (TOP = row 0, RIGHT = col 7)
-        grid = [0] * 64
-        for r in range(8):
-            for c in range(8):
-                grid[c * 8 + (7 - r)] = raw_grid[r * 8 + c]
+    def _apply_cirque_grid(self, grid: list[int]) -> None:
+        """Apply a 90 deg CW rotated 8x8 Cirque matrix into live visualizer state, filtering striped interference."""
+        if is_cirque_interference(grid):
+            self._cirque_odd += 1
+            if self._cirque_odd <= 2:
+                return
+        self._cirque_odd = 0
         peaks = 0
         for r in range(8):
             for c in range(8):
@@ -660,6 +759,26 @@ class SwordLiveState:
             self.tp_touch_raw = 1 if (self.btn_mask & 0x100000) else (2 if hover_z >= 60 else 0)
             self.tp_lines += 1
             self.tp_z_hist.append(hover_z)
+
+    def _poll_cirque_sram_once(self) -> bool:
+        """Read live 8x8 processed Cirque 1CA037 capacitance matrix (0x2001AEF4) on legacy 2018-11-09 capscan v1."""
+        with self.mi03_lock:
+            out = self._attiny_rf_cmd("audio peek 0x2001aef4 32", 0.055)
+        words: list[int] = []
+        for line in out.splitlines():
+            m = re.match(r"^\s*2001a[ef][0-9a-f]{2}:\s+([0-9a-f\s]+)", line.strip(), re.IGNORECASE)
+            if m:
+                for tok in m.group(1).split():
+                    if len(tok) == 8:
+                        words.append(int(tok, 16))
+        if len(words) < 32:
+            return False
+        raw_grid: list[int] = []
+        for w in words[:32]:
+            lo, hi = struct.unpack("<hh", struct.pack("<I", w))
+            raw_grid.append(lo)
+            raw_grid.append(hi)
+        self._apply_cirque_grid(rotate_cirque_cw(raw_grid))
         return True
 
     def _mi03_bg_loop(self) -> None:
@@ -760,6 +879,29 @@ class SwordLiveState:
                 continue
 
             if self.attiny_cap_enabled or want_cirque_sram:
+                if self.capscan_compact and self.attiny_cap_enabled:
+                    compact_res = self._poll_compact_once(want_cirque_sram)
+                    if compact_res is not None:
+                        seq, vals, grid = compact_res
+                        with self.lock:
+                            self.attiny_cap_raw = vals
+                            if self.attiny_cap_frames == 0 or all(b == 0.0 for b in self.attiny_cap_base):
+                                self.attiny_cap_base = [float(v) for v in vals]
+                            self.attiny_cap_frames += 1
+                            mode = "F" if grid is not None else "G"
+                            self.attiny_cap_status = f"LIVE CAP1617v1 ({mode}) · seq={seq} · frames={self.attiny_cap_frames}"
+                        if grid is not None:
+                            self._apply_cirque_grid(grid)
+                        elif not want_cirque_sram:
+                            with self.lock:
+                                self.tp_z = 0
+                    elif not self.capscan_compact:
+                        # Automatically downgraded to legacy capscan v1; next iteration uses legacy path
+                        continue
+                    else:
+                        time.sleep(0.05)
+                    continue
+
                 if self.attiny_cap_enabled:
                     frame = self._poll_attiny_cap_once()
                     if frame is not None:
@@ -780,6 +922,74 @@ class SwordLiveState:
                 continue
 
             time.sleep(0.05)
+
+    def _send_compact_cmd_locked(self, cmd: str, timeout: float = 0.25) -> str:
+        """Send a single-chunk (<=8B with CR) command with zero inter-chunk gap, retrying on RX echo garbles. Must hold mi03_lock."""
+        raw = (cmd + "\r").encode("ascii")
+        txt = ""
+        for attempt in range(3):
+            read_packets(self.h3, 0.002)
+            write_report(self.h3, bytes([0x76, len(raw)]) + raw)
+            deadline = time.monotonic() + timeout
+            chunks: list[bytes] = []
+            txt = ""
+            while time.monotonic() < deadline:
+                pkts = read_packets(self.h3, 0.015)
+                if pkts:
+                    chunks.extend(pkts)
+                    txt = decode_pkts(chunks)
+                    if txt.rstrip().endswith("#"):
+                        break
+            if attempt < 2 and is_single_chunk_garbled(cmd, txt):
+                continue
+            return txt
+        return txt
+
+    def _detect_capscan_locked(self) -> None:
+        """Auto-detect single-chunk `audio f`/`audio g` capability and parse `RSTC_SR` from `audio info`. Must hold mi03_lock."""
+        self.capscan_compact = False
+        saw_banner = False
+        for _ in range(2):
+            help_txt = self._send_compact_cmd_locked("audio", 0.35)
+            if "|f|g" in help_txt:
+                self.capscan_compact = True
+                saw_banner = True
+                break
+            if "CAPSCAN " in help_txt:
+                self.capscan_compact = False
+                saw_banner = True
+                break
+        if not saw_banner:
+            probe_txt = self._send_compact_cmd_locked("audio g", 0.35)
+            if parse_compact_g(probe_txt) is not None or "G ERR" in probe_txt:
+                self.capscan_compact = True
+        info_txt = send_cli_chunked(self.h3, "audio info", 0.45)
+        rstc = parse_rstc_sr(info_txt)
+        if rstc is not None:
+            raw, typ = rstc
+            self.last_rstc_sr = f"RSTC_SR=0x{raw:08x} (rsttyp={typ})"
+            print(f"[*] {self.last_rstc_sr}", flush=True)
+
+    def _poll_compact_once(self, want_pad: bool) -> tuple[int, list[int], list[int] | None] | None:
+        """Poll fingers (+ optional tear-free 8x8 pad) via single-chunk `audio f` or `audio g`."""
+        sub = "f" if want_pad else "g"
+        with self.mi03_lock:
+            if not self._attiny_guard_synced:
+                self._apply_attiny_guard_locked(self.attiny_cap_guard)
+            out = self._send_compact_cmd_locked(f"audio {sub}", 0.25)
+        if is_unsupported_compact_reply(out, sub):
+            self.capscan_compact = False
+            return None
+        if want_pad:
+            parsed_f = parse_compact_f(out)
+            if parsed_f is not None:
+                return parsed_f
+        else:
+            parsed_g = parse_compact_g(out)
+            if parsed_g is not None:
+                seq, vals = parsed_g
+                return seq, vals, None
+        return None
 
     def _attiny_rf_cmd(self, cmd: str, wait: float = 0.05) -> str:
         read_packets(self.h3, 0.008)
@@ -842,6 +1052,9 @@ class SwordLiveState:
         if b_rx and b_rx[2] == 13 and b_rx[5] >= 6 and b_rx[8] == 0xAA and b_rx[9] == 0x58:
             self.attiny_cap_guard = 1 if b_rx[13] else 0
             self._attiny_guard_synced = True
+            if self.capscan_compact:
+                p = self._attiny_rf_xfer(12, 0, ord("S"), 0.0)
+                self._attiny_tx_primed = bool(p and p[5] == 0xAA)
             return True
         return False
 
@@ -1040,6 +1253,9 @@ class SwordLiveState:
     def set_thumb_hover(self, enabled: bool) -> bool:
         self.thumb_hover_enabled = bool(enabled)
         with self.lock:
+            if not self.thumb_hover_enabled and not self.tp_matrix_enabled and not self.tp_stream_enabled:
+                self.tp_z = 0
+                self.tp_matrix = [0] * 64
             self.last_log = (
                 "Thumb Hover: ON (analog Cirque 1CA037 hover + touch)"
                 if self.thumb_hover_enabled
@@ -1215,6 +1431,8 @@ class SwordLiveState:
                 "attiny_cap_base": [round(x, 1) for x in self.attiny_cap_base],
                 "attiny_cap_frames": self.attiny_cap_frames,
                 "attiny_cap_status": self.attiny_cap_status,
+                "capscan_compact": self.capscan_compact,
+                "last_rstc_sr": self.last_rstc_sr,
                 "fingers": self._compute_fingers_locked(),
                 "battery": dict(self.battery),
                 "led_hex": self.led_hex,

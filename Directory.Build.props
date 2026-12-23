@@ -1,0 +1,21 @@
+<Project>
+  <PropertyGroup>
+    <Version>1.0.0</Version>
+    <Company>phystools</Company>
+    <Product>SwordUnlock</Product>
+    <Copyright>Copyright (c) 2026 phystools, MITNC-1.0</Copyright>
+    <LangVersion>12</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Keep the build machine's user path out of every shipped binary. -->
+    <PathMap>$(MSBuildThisFileDirectory)=/swordunlock/</PathMap>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <!-- Bundle the patched 8.0 runtime rather than the SDK's original 8.0.0. -->
+    <RuntimeFrameworkVersion>8.0.34</RuntimeFrameworkVersion>
+  </PropertyGroup>
+</Project>

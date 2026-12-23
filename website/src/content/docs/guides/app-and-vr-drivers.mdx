@@ -1,0 +1,241 @@
+---
+title: Windows App, 3D Viewer & VR Drivers
+description: Self-contained Windows GUI installer and 3D live viewer (SwordUnlockSetup.exe), native SteamVR OpenVR driver (driver_swordunlock), OpenXR XR_EXT_hand_tracking API layer, and verified test matrix
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+**`SwordUnlockSetup.exe`** packages the entire dual-hand Pimax Sword user stack into a single self-contained Windows x64 executable (~68 MB): guided pure-USB unlocking, a native 60 FPS dual-hand 3D live viewer, a lightweight background tracking service (`swordunlock_service.exe`), a native **SteamVR OpenVR driver (`driver_swordunlock`)**, and an **OpenXR `XR_EXT_hand_tracking` implicit API layer**.
+
+End users need **only SteamVR installed** — **zero .NET runtime, zero Python, and zero WSL** are required at runtime.
+
+:::note[Unsigned Binary &amp; Current Verification Scope]
+`SwordUnlockSetup.exe` is currently built locally and is not code-signed, so Windows SmartScreen may show a warning. Both **Right (`SWORD_MB_R_DVT2`)** and **Left (`SWORD_MB_L`)** controllers have been unlocked and verified over pure USB, and the service, 3D viewer, OpenVR driver, and OpenXR layer have been verified live on real SteamVR and Left hardware. Several items — including unlocking a fresh stock controller through the GUI wizard, physical Lighthouse base-station 6-DOF mirroring, and in-game testing in VRChat — are **not yet run** and are explicitly tracked in the [Verified vs. Pending Test Matrix](#5-verified-vs-pending-test-matrix) below.
+:::
+
+---
+
+## 1. Building `SwordUnlockSetup.exe` &amp; CLI Switches
+
+Building from source requires **Windows x64**, the **.NET 8 SDK**, **Visual Studio 2022 Build Tools with C++**, and the compiled clean-room firmware payloads under `firmware/` (`capscan.bin`, `nrfscan.bin`, and `attiny1617_capsense_64p.bin`). See [Building From Source](/swordunlock/firmware/building-from-source/) for the firmware toolchain steps.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1 -Test
+```
+
+`build.ps1 -Test` automatically builds any missing clean-room firmware payloads (or pass `-RebuildFirmware` to force-rebuild them), compiles the C++17 OpenVR driver and OpenXR layer (`drivers/build.cmd`), publishes the NativeAOT tracking service (`service/`), runs all three automated test suites in parallel (`native_test.exe`, `layer_test.exe`, and `SwordUnlock.Tests.exe` — **154** core tests), and publishes the single-file installer to `dist\SwordUnlockSetup.exe` (`68.2 MB`).
+
+### Command-Line Arguments
+
+| Argument | Purpose |
+|---|---|
+| `--dry-run <file>` | Writes a full unlock plan to `<file>` without modifying hardware or config |
+| `--capture <folder>` | Captures sanitized screenshots of every page with serial numbers hidden |
+| `--demo` | Launches the live view with two animated demo hands (labelled `"Demo data"`) |
+| `--extract <folder>` | Extracts `swordunlock_service.exe`, the OpenVR driver, and the OpenXR layer without installing |
+
+### Installed Paths &amp; Persistent State
+
+| Path | Purpose |
+|---|---|
+| `%LOCALAPPDATA%\SwordUnlock\app` | Installed tracking service, OpenVR driver, and OpenXR API layer |
+| `%LOCALAPPDATA%\SwordUnlock\backups` | Immutable read-only per-serial factory calibration JSON backups (**survives uninstall**) |
+| `%LOCALAPPDATA%\SwordUnlock\calibration_<serial>.json` | Saved per-hand 8-pose finger fit and paired `.gyro` relearned gyro bias |
+| `%LOCALAPPDATA%\SwordUnlock\pad_health.json` | Crash-safe atomic 15-minute pad-polling cooldown state (persists across restarts) |
+| `%LOCALAPPDATA%\SwordUnlock\devices.json` | Cached serial &rarr; hand role + IMU matrix mapping so the service avoids polling `MI_00` when SteamVR holds it |
+
+---
+
+## 2. GUI Walkthrough &amp; Native 3D Live Viewer
+
+The GUI is a native WPF application with five views — **Controllers**, **Unlock**, **Live view**, **SteamVR and OpenXR**, and **Tools** — with no browser, web page, or local HTTP server required. (`host/visualizer/sword_visualizer.py` remains available for low-level register inspection.)
+
+### Controllers &amp; Guided Unlock
+
+The **Controllers** view discovers Left, Right, or both USB controllers simultaneously, displays USB debug mode, battery voltage/SOC/temperature, `4208 mV` charge guard status, main chip (`capscan` + `HWID 0x81020006`), radio bridge (`nrfscan`), finger-sensor chip (`CAP1617v1`), and Lighthouse FPGA version (`v531`).
+
+![Controllers status dashboard showing Left controller with serial hidden, 4208 mV charge guard safe, capscan 0x81020006, radio finger bridge, and FPGA v531](/swordunlock/installer/controllers.png)
+
+The **Unlock** wizard guides Left, Right, or sequential Both-hands setup: battery pre-flight (`>= 3450 mV`), immutable per-serial backup, `4208 mV` guard + `trigger: false` + `1000 Hz` IMU config, `capscan` + automatic `-Bw3 0x81020006` HWID migration, `nrfscan` radio flash, and `37`-page `CAP1617v1` atomic flashing (~15 minutes on a blank chip, or fast verify-only if already unlocked), plus your choice of **Thumb hover** mode.
+
+![Unlock wizard showing controller hand selection, thumb hover modes, and 6-step unlock checklist](/swordunlock/installer/unlock.png)
+
+### Native 60 FPS Dual-Hand 3D Live Viewer
+
+The **Live view** renders translucent hands and controllers natively at 60 FPS in WPF alongside live 16-channel `ATtiny1617` bars, the 90&deg; CW rotated `8 × 8` Cirque `1CA037` thumbpad heatmap, battery/scan-rate telemetry, floating-guard and thumb-hover toggles, and optional `UDP :9001`, `OSC :9000`, and `VRChat` broadcast switches.
+
+<Tabs>
+  <TabItem label="Real Left Controller">
+    ![Live 3D view of a real attached Left Pimax Sword controller showing translucent Valve hand mesh, 16-channel finger sensor bars, and 8x8 Cirque thumb pad](/swordunlock/installer/live-left.png)
+  </TabItem>
+  <TabItem label="Dual-Hand Demo (Rear)">
+    ![Live 3D view of both Left and Right hands in demo mode at 60 FPS with 16-channel sensor bars and thumb pad heatmaps](/swordunlock/installer/live-both-demo.png)
+  </TabItem>
+  <TabItem label="Dual-Hand Demo (Front)">
+    ![Front angle of the dual-hand 3D live viewer showing translucent fingers wrapping the Sword handles](/swordunlock/installer/live-front-demo.png)
+  </TabItem>
+</Tabs>
+
+:::important[Clean-Room 3D Assets &amp; Optional Pimax Render Model Lookup]
+- **Hand mesh (included, BSD-3-Clause):** The translucent hands use Valve's `vr_glove_right_model_slim` mesh (`2,452` vertices, BSD-3-Clause from `steamvr_unity_plugin`), converted into `gui/Assets/hand.bin` and attributed in `THIRD_PARTY_NOTICES.txt`. It is driven by the exact same 31-bone skeleton (`core/HandSkeleton.cs`, parity-tested against the C++ driver) sent to SteamVR.
+- **Controller render model (NOT in git or releases):** Pimax's official `sword_handler_1_0_left` and `_right` render models carry no public redistribution license, so they are **never committed to git and never bundled in `SwordUnlockSetup.exe` or GitHub releases**. At runtime the app optionally checks a `models` folder beside the exe, `%LOCALAPPDATA%\SwordUnlock`, or a local Pimax SteamVR driver install (the Pimax driver path lookup is untested because the test PC has no Pimax Play install). When no external model is present, the viewer renders a clean simplified controller with a **"Choose model folder"** button. **Never upload `dist/models/` with any release.**
+:::
+
+### SteamVR / OpenXR Registration &amp; Tools
+
+The **SteamVR and OpenXR** page registers `driver_swordunlock`, the OpenXR implicit layer, and optional auto-start for `swordunlock_service.exe`. Uninstalling restores `steamvr.vrsettings` byte-for-byte while preserving your backups.
+
+![SteamVR and OpenXR installation tab with auto-start, button passthrough, and all-users administrator registration](/swordunlock/installer/vr.png)
+
+The **Tools** tab provides the 8-pose **"Fit to your hand"** calibration wizard (~40 s: open hand, full grip, each finger lifted in turn, thumb on Menu, thumb on System), haptic buzz testing, manual calibration backups, **Return to factory firmware** (reverts to Valve `2018-05-18` + your own backup while keeping the `4208 mV` guard), and **Recover** for controllers stuck in `28DE:2301` bootloader mode.
+
+![Tools tab showing Fit to your hand calibration, Calibration backups, Return to factory firmware, and Bootloader recovery](/swordunlock/installer/tools.png)
+
+---
+
+## 3. Native SteamVR OpenVR Driver (`driver_swordunlock`)
+
+### Shared-Memory Architecture (`swordunlock_service.exe`)
+
+To prevent USB HID contention across SteamVR, OpenVR, OpenXR, and the GUI, `swordunlock_service.exe` (NativeAOT tray daemon) centralizes all hardware polling:
+
+- Exclusively owns **`MI_03`** (`0x76`) on both Left and Right controllers, polling single-chunk **`audio f`** (fingers + tear-free Cirque `0x2001AEF4` `8 × 8` pad) when thumb hover is active or **`audio g`** (fingers only) when hover is off or in cooldown (plus pad-only **`audio p`** for diagnostics), with `usb_rx_realign()` + paced `<= 62 B` TX eliminating Watchman USB RX/TX corruption and automatic fallback + single-chunk garble retry for legacy `capscan v1` (`audio rf 13 1 0` + `audio peek`).
+- Optionally opens **`MI_00`** and **`MI_02`** read-only and shared when `"Pass buttons, trackpad, vibration and motion through to games"` is enabled (briefly sending one `MI_02` feature report for haptics), so games retain full button, trackpad, vibration, and IMU input.
+- Publishes a lock-free Win32 seqlock memory-mapped file **`Local\SwordUnlockTelemetryV1`** (`648 B`, magic `0x53575244` `'SWRD'`) plus a `36 B` haptics queue (`SwordHapticsV1`) read directly by both C++17 drivers.
+
+### Index / Knuckles 31-Bone Skeleton &amp; Button Mapping
+
+`driver_swordunlock` (`drivers/openvr/src/driver.cpp`) identifies as Valve Index (`knuckles`) controllers with a **31-bone OpenVR skeleton** reported at `"partial"` skeletal fidelity — matching real Index controllers so games like VRChat do not trigger duplicate software pinch gestures on top of physical buttons.
+
+| Pimax Sword Input | Emulated Index (`knuckles`) Input | VRChat Default *(from Index docs)* |
+|---|---|---|
+| **Menu** | `B` | Quick Menu |
+| **Trackpad, click in the centre** | `A` | Left: mute &middot; Right: jump |
+| **Trackpad, touch** | Thumbstick | Left: move &middot; Right: turn |
+| **Trackpad, click while pushed to a side** | Thumbstick click | Action Menu |
+| **Trigger** *(on/off mechanical switch)* | Trigger (`0` or `1`) | Use |
+| **Grip** | Grip force &amp; value | Grab |
+| **System** | System *(hold 1 s to face hands forward)* | Dashboard |
+
+### `steamvr.vrsettings` Configuration (`driver_swordunlock`)
+
+All keys live under `"driver_swordunlock"` in `steamvr.vrsettings` (defaults in `drivers/openvr/resources/settings/default.vrsettings`):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enable` | `true` | Enables or disables the SwordUnlock OpenVR driver |
+| `fallback_pose` | `true` | Without Lighthouse base stations, drives hand orientation from the IMU on an estimated arm instead of hiding the hand |
+| `pad_as_thumbstick` | `true` | Trackpad drives the Index thumbstick (`false` drives the Index trackpad) |
+| `menu_is_a` | `false` | Swaps `A` and `B` (`Menu` becomes `A`, trackpad centre click becomes `B`) |
+| `grip_from_fingers` | `false` | Also maps wrapped finger curls onto analog grip (off by default because the Sword handle is always held) |
+| `left_follow_serial`, `right_follow_serial` | `""` | Serial number of another SteamVR tracked device to borrow hand position from (e.g. a camera-based hand tracker) |
+| `left_offset_x` &hellip; `right_offset_roll` | `0.0` | Per-hand pose offset in metres (`_x`, `_y`, `_z`) and degrees (`_pitch`, `_yaw`, `_roll`) |
+
+### No-Base-Station Fallback Pose &amp; Auto-Relearned Gyro Bias
+
+When no Lighthouse base stations are present, SteamVR marks the physical Sword untracked without even an orientation. With `fallback_pose: true`, `driver_swordunlock` uses each controller's own calibrated `1000 Hz` IMU orientation and hangs the hand off the headset on a simple estimated arm:
+
+- **Aim is real; position is estimated** (reaching forward without rotating the controller does not translate the hand). Hold **System for 1 s** to face the hands forward.
+- **Auto-relearned gyro bias:** Whenever a controller lies still for 1 second, the service relearns its gyro offset and saves it per serial (`calibration_<serial>.json.gyro`). Over the same 30 seconds of recorded rest, heading drift dropped from **`43.8°`** without bias learning to **`0.005°`** with it *(drift during active hand motion has not been measured yet)*.
+- Whenever a real Lighthouse 6-DOF pose appears, the driver automatically switches to it.
+
+---
+
+## 4. OpenXR `XR_EXT_hand_tracking` Implicit API Layer
+
+Modern OpenXR applications query **`XR_EXT_hand_tracking`** directly rather than legacy OpenVR Skeletal Input. SwordUnlock provides a C++17 implicit API layer (`drivers/openxr/layer.cpp`, `swordunlock_openxr_layer.dll`, manifest `XR_API_LAYER_PHYSTOOLS_swordunlock_hand_tracking.json`):
+
+- Advertises `XR_EXT_hand_tracking` (spec version `4`) and implements `xrCreateHandTrackerEXT`, `xrDestroyHandTrackerEXT`, and `xrLocateHandJointsEXT`, computing all **26 Khronos `XrHandJointLocationEXT` poses** from live `Local\SwordUnlockTelemetryV1` curls while chaining all other calls cleanly through the underlying runtime.
+- Handles SteamVR OpenXR's focus quirk: when an app has no input focus and SteamVR returns invalid hand coordinates marked valid, the layer cleanly marks the hand inactive.
+
+### OpenXR Environment Variables &amp; Admin Games
+
+| Variable | Effect |
+|---|---|
+| `DISABLE_XR_API_LAYER_PHYSTOOLS_swordunlock_hand_tracking` | Disables the SwordUnlock OpenXR layer completely |
+| `SWORDUNLOCK_OPENXR_ALWAYS=1` | Always reports `XR_EXT_hand_tracking` support even before a controller connects |
+
+- **Games running as administrator:** Windows ignores per-user (`HKCU`) OpenXR implicit layers for elevated processes. Click **"Register for all users"** on the **SteamVR and OpenXR** tab (requires UAC administrator approval) to register under `HKLM`.
+
+---
+
+## 5. Verified vs. Pending Test Matrix
+
+The matrix below strictly reflects live hardware and automated test evidence collected on an unlocked **Left (`SWORD_MB_L`)** controller (both Left and Right were previously unlocked and verified with the pure-USB scripts) plus `build.ps1 -Test` (**154 C# tests + C++ OpenVR &amp; OpenXR suites passing**). Untested items are explicitly labelled **Not run**.
+
+| Check | Left (`SWORD_MB_L`) | Right (`SWORD_MB_R_DVT2`) | Evidence / Notes |
+|---|---|---|---|
+| Detect, read, plan (`--dry-run`) | **Pass** | Not run (not attached) | Real controller (`live.exe inspect` + `SwordUnlockSetup.exe --dry-run`) |
+| Refuses opposite hand | **Pass** | Simulated only | Real calibration / test data |
+| `4208 mV` guard, `trigger: false`, no `--target=bootloader` | **Pass** | **Pass** | Automated tests + live readback from Left |
+| Config backup via `lighthouse_console` or USB | **Pass** | Not run | Real controller |
+| Patched firmware image bit-parity (`capscan` / `nrfscan`) | **Pass** | Same images | Main (`138,900 B`) &amp; radio outputs match hardware-verified builds (`154/154` tests) |
+| **Unlocking a stock controller via GUI** | **Not run** | **Not run** | Previously unlocked via pure-USB scripts; GUI stock-unit run pending |
+| **Factory rollback via GUI** | **Not run** | **Not run** | Would write firmware; simulated only |
+| Bootloader recovery (`-Rw3` / `-Bw3 0x81020006`) | **Pass** (manual `-Rw3`) | Not run | Manual `-Rw3` verified live; GUI Recover button (tries `-Rw3` first, `-Bw3` only after 8 s back in bootloader) simulated across 5 scenarios |
+| `ATtiny1617` flashing inside GUI engine | Simulated | Simulated | Reverse-order page writes (`N-1..0`, writing Page 0 `@ 0x0800` last), injected bit-error repair, resume, `>= 32 ms` pacing, bootloader untouched (`<= 0x3800` dynamic check supports 37-page image) |
+| Native 60 FPS 3D live view | **Pass** (real hand) | Demo data | 60 FPS with both hands across three runs on 60 Hz display |
+| Real finger curls + Menu / System touch | **Pass** | Not run | Held in hand; pressed trigger now closes index finger cleanly |
+| Thumb on Menu / System / pad + hover over all three | Sensor values only | Not run | Model poses checked within 2 mm (viewer) / 4 mm (OpenXR); **real-hand walkthrough of new thumb poses pending** |
+| Pad interference filter | **Pass** | Not run | `287` recorded frames: `61` false hovers before &rarr; `1` after |
+| Guided finger calibration on a real hand | **Pass** (6 poses) | Not run | All four fingers got per-hand fit; **added Menu &amp; System thumb poses not yet run live** |
+| Hardened `capscan` 30 + 30 min soak (SteamVR closed &amp; open) | **Pass** (`90.25 min`) | Not run | **`124,488 / 124,492`** valid (`99.9968%`, `0.0321 bad / 1,000`), **`0`** RX garbles, **`0`** tears, **`0`** restarts, `>= 464 B` stack headroom (see Section 6) |
+| SteamVR roles, 31 bones, curls, battery | **Pass** | **Pass** | Real SteamVR, null headset, simulated finger data |
+| SteamVR + `swordunlock_service.exe` coexistence | **Pass** | Not run | Finger scans + `~950` IMU reports/s continued while SteamVR held the controller |
+| Tracked hand without base stations | **Pass** (real hand) | Simulated | Real SteamVR + controller: valid pose, turning/pointing &amp; hold-System recenter worked; 30 s rest drift `43.8° -> 0.005°` |
+| Index button inputs in SteamVR | **Pass** | Trigger only (sim) | Real trigger, grip, Menu (`B`), pad centre (`A`), pad side (stick click) verified |
+| Vibration while SteamVR runs | **Pass** | Not run | Felt in hand |
+| **VRChat or any other VR game** | **Not run** | **Not run** | Not installed on test PC; bindings taken from VRChat's Index docs |
+| **Lighthouse 6-DOF pose mirroring (physical base stations)** | **Not run** | **Not run** | Needs base stations; driver successfully discovered the real physical controller |
+| OpenXR `XR_EXT_hand_tracking` | **Pass** | **Pass** | Real SteamVR loader and runtime, simulated finger data; OpenXR haptic call reached service (motor not checked via OpenXR) |
+| Install &amp; clean uninstall | **Pass** | n/a | Real window (test SteamVR registry copy): `steamvr.vrsettings` restored byte-for-byte, startup &amp; OpenXR entries removed |
+| **All-users (`HKLM`) OpenXR registration** | **Not run** | n/a | Requires administrator approval |
+
+---
+
+## 6. Live Stability Soak &amp; Signal Metrics
+
+The final **`capscan`** firmware (`capscan.bin = 9,700 B`, `.fw = 138,900 B`, `364 B` below Watchman's `139,264 B` scratchpad ceiling) resolves both root causes of Watchman v3's `0x76` USB debug corruption on live silicon:
+
+1. **`usb_rx_realign()` (RX ring fix):** Valve's EP5 OUT callback (`0x41af30`) writes linearly into a 256-byte RX ring without wrapping at byte 256, causing an exact `1/32` (`3.125%`) stale-2-byte echo garble on unaligned 8-byte commands. Atomically resetting `rx_head = rx_tail = 0` under `cpsid i` when `rx_count == 0` dropped RX garbles to **`0 / 124,492` (`0.0000%`)**.
+2. **`usb_tx_paced()` (TX chunk pacing):** Formats complete `G` (`74 B`, 2 pkts), `F` (`203 B`, 4 pkts), and `P` (`135 B`, 3 pkts) lines in upper SRAM (`SHELL_SCRATCH` `0x2001FC80..0x2001FF87`) and transmits `<= 62 B` chunks via `io_write(4, ...)` waiting on `usb_hid_tx_ready() && HID_TX_STAGED == 0` with `wdt_pet(); osDelay(1)`, eliminating `cli_putc` 62-byte HID TX timeouts even under active SteamVR USB load while leaving **`>= 464 B`** free on the `1,536 B` FreeRTOS `shell` stack.
+
+### Extended 30 + 30 min Live Stability Soak (Verified on Attached `SWORD_MB_L`)
+
+All three back-to-back 30-minute runs polled single-chunk **`audio p`** (`135 B` 3-packet paced TX + tear-free Cirque `0x2001AEF4` read + CRC-8/SMBUS) continuously alongside periodic 5-minute `audio info` / `audio rf 2 0 0` / `battery` checks over **`1h 36m+`** continuous Watchman uptime (`RSTC_SR = 0x00010400 (rsttyp=4)` unchanged, battery `4152 -> 4150 mV`, 4 HIDs + `4208 mV` guard SAFE):
+
+| Live Hardware Run | Duration | Valid CRC-8 / Total | Bad / 1,000 *(bar `&lt;= 1`)* | RX Garbles | Rate (`p50 / p95`) | Restarts |
+|---|---:|---:|---:|---:|---:|---:|
+| **SteamVR Closed — Run 1** | `1,805.02 s` | `41,484 / 41,486` (`99.9952%`) | **`0.0482`** | `0` | `22.98 Hz` (`30.79 / 31.75 ms`) | **`0`** |
+| **SteamVR Closed — Run 2** | `1,805.03 s` | `41,631 / 41,631` (`100.0000%`) | **`0.0000`** | `0` | `23.06 Hz` (`30.81 / 31.78 ms`) | **`0`** |
+| **SteamVR Open** *(real `vrserver.exe` + `driver_lighthouse` holding `MI_00..MI_02`)* | `1,805.05 s` | `41,373 / 41,375` (`99.9952%`) | **`0.0483`** | `0` | `22.92 Hz` (`30.77 / 31.79 ms`) | **`0`** |
+| **Combined Total** | **`5,415.10 s` (90.25 min)** | **`124,488 / 124,492` (`99.9968%`)** | **`0.0321`** *(31&times; better than bar)* | **`0`** | **`~23.0 Hz`** (`0` tears, `>= 464 B` stack free) | **`0`** |
+
+*(Pre-RX/TX-fix Phase 1 reference on `SWORD_MB_L`: `audio f` `1,926 / 2,106` @ `15.41 Hz` `p50 46.23 ms`; `audio g` `1,177 / 1,262` @ `18.11 Hz` `p50 30.96 ms`, `0` restarts over `190.36 s`.)*
+
+### `ATtiny1617` 4&times; CH4/CH7 Oversampling Baseline &amp; Bench Status
+
+The 37-page (`2,368 B`) `ATtiny1617` `CAP1617v1` image (4&times; interleaved oversampling on CH4 Menu / PA7 and CH7 System / PB1 at exact 1.0&times; `uint16_t` scale, default `cfg_guard = 1`, `PB2` idle buffer disable) is built, unit-verified, and bundled in `SwordUnlockSetup.exe`. Live resting baseline on `SWORD_MB_L` (100 frames, `guard = 1`):
+
+| Channel / Metric | Live BEFORE Baseline (100 Resting Frames) | AFTER Measurement |
+|---|---|---|
+| **`CH4` (Menu / `PA7`)** | `mean = 12,069.35`, `RMS = 2.03` (`ptp = 13`; as-is `RMS = 1.62`, `ptp = 10`) | *Pending 2 s physical NP-BX1 battery pop &amp; resume on bench unit* |
+| **`CH7` (System / `PB1`)** | `mean = 12,889.62`, `RMS = 1.97` (`ptp = 12`; as-is `RMS = 1.94`, `ptp = 10`) | *Pending 2 s physical NP-BX1 battery pop &amp; resume on bench unit* |
+| **Scan Latency (`audio g` / `audio f`)** | `p50 = 31.45 ms` / `p50 = 45.61 ms` (`rf_fail = 0`) | *`capscan` `first_poll = 14 ms` ready for `~13.3 ms` scan* |
+
+:::note[Why AFTER Measurement Awaits Physical Bench Access]
+During an earlier flash attempt under pre-RX-fix firmware (prior to `usb_rx_realign()` and reverse-order `N-1..0` + echo-verified flashing), the old forward-order flasher had already written Pages 1–15 (starting at `0x0800`), so a USB RX garble at Page 16/37 exited `STK500v1` into the half-flashed app before Pages 16–37 completed. Because `ATtiny1617` shares the always-on `3.3 V` rail with `BOOTEND = 8` protecting the factory bootloader (`0x0000..0x07FF`), finishing Pages 16–37 and capturing the AFTER RMS numbers requires a 2-second physical Sony NP-BX1 battery pop on the bench controller. Both `core/CapLink.cs` and `host/swordunlock/flash_capsense.py` now program pages in **reverse order (`N-1` down to `0`, writing Page 0 `@ 0x0800` LAST)** with full per-chunk echo verification so an interrupted flash can never strand a half-written entry point again.
+:::
+
+---
+
+## 7. Known Limitations
+
+- **USB cable required for finger tracking:** `MI_03` does not exist over the 2.4 GHz wireless dongle.
+- **Shared `MI_00`/`MI_02` passthrough:** While SteamVR runs, `swordunlock_service.exe` opens `MI_00` and `MI_02` read-only and shared (plus brief `MI_02` feature writes for vibration) so games keep buttons and haptics. Uncheck *"Pass buttons, trackpad, vibration and motion through to games"* to restrict the service strictly to `MI_03`.
+- **Unchecked System double-press:** Because SteamVR still sees the physical controller alongside `driver_swordunlock`, it has not yet been tested whether one physical System click toggles the SteamVR Dashboard twice.
+- **VRChat driver policy:** VRChat's documentation notes it does not officially support third-party drivers that emulate another controller, though it publishes the `knuckles` bindings used here.
+- **Factory rollback safety:** Rolling back to `2018-05-18` intentionally preserves the `4208 mV` Li-Po charge guard and leaves the `nRF52832` radio firmware untouched.
+- **Persisted 15-minute pad cooldown:** If a controller ever resets unexpectedly while polling the Cirque `8 × 8` matrix, `TelemetryEngine` records the event atomically in `%LOCALAPPDATA%\SwordUnlock\pad_health.json` and pauses pad-matrix reads for 15 minutes (surviving restarts). Fingers, buttons, and trackpad touch keep working normally; turning off **Thumb hover** disables pad-matrix polling altogether.
+- **No finger splay:** The Sword handle has no inter-finger spread sensors, so splay is always `0`.
+- **Viewer fit is approximate:** The built-in 3D viewer maps the Index glove `grip` point onto the Sword `body` origin with `8 mm` clearance and shows IMU rotation rather than SteamVR 6-DOF room position.
