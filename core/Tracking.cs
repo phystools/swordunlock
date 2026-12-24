@@ -119,15 +119,32 @@ public sealed record FingerCal(double[] Open, double[] Span)
     {
         double[] dead = [Dead[4], Dead[5]], span = [DefaultSpan[4], DefaultSpan[5]]; var weak = new List<string>();
         if (p is not { Count: >= 6 } || p.Any(x => x.Length != 16)) return (dead, span, weak);
+        var leak = GripLeak(p);
         for (int b = 0; b < 2; b++)
         {
             int ch = b == 0 ? 4 : 7; double full = dead[b] + span[b];
-            dead[b] = Math.Clamp(p.Take(6).Max(x => x[ch] - p[0][ch]) + 3, dead[b], 16); span[b] = Math.Max(10, full - dead[b]);
+            // Measured on the same grip-leak-cancelled signal the live CapButtonGuard sees.
+            double At(double[] x) => x[ch] - p[0][ch] - (leak is { } l ? (b == 0 ? l.Menu : l.System) * Math.Clamp((x[6] - p[0][6]) / l.GripSpan, 0, 1) : 0);
+            dead[b] = Math.Clamp(p.Take(6).Max(At) + 3, dead[b], 16); span[b] = Math.Max(10, full - dead[b]);
             if (p.Count < 8) continue;
-            double touch = p[6 + b][ch] - p[0][ch] - dead[b]; if (touch >= 5) span[b] = touch * .85; else weak.Add(b == 0 ? "Menu" : "System");
+            double touch = At(p[6 + b]) - dead[b]; if (touch >= 5) span[b] = touch * .85; else weak.Add(b == 0 ? "Menu" : "System");
         }
         return (dead, span, weak);
     }
+
+    /// <summary>
+    /// Grip crosstalk into Menu (CH4) and System (CH7) learned from the recorded open hand and full grip (poses 0 and 1):
+    /// counts at full grip and the middle-finger (CH6) grip span they scale with. Null without a usable grip pose.
+    /// </summary>
+    public static (double Menu, double System, double GripSpan)? GripLeak(IReadOnlyList<double[]>? p)
+    {
+        if (p is not { Count: >= 2 } || p[0].Length != 16 || p[1].Length != 16) return null;
+        double grip = p[1][6] - p[0][6];
+        return grip >= 50 ? (Math.Clamp(p[1][4] - p[0][4], 0, 16), Math.Clamp(p[1][7] - p[0][7], 0, 16), grip) : null;
+    }
+
+    /// <summary>Built-in grip leak per count of middle-finger (CH6) grip when no grip pose was recorded, and its cap.</summary>
+    public const double MenuLeakPerGrip = .004, MenuLeakMax = 4, SystemLeakPerGrip = .012, SystemLeakMax = 10;
 
     public static double[] Signals(ReadOnlySpan<double> d) =>
         [d[1], d[6], (d[9] + d[10] + d[11] + d[12] + d[13]) / 5, Math.Max(d[5], Math.Max(d[8], d[14])), d[4], d[7]];
@@ -177,16 +194,30 @@ public sealed class FingerModel
     bool _have;
     FingerCal? _cal; double[] _dead = [.. FingerCal.Dead], _span = [.. FingerCal.DefaultSpan];
     readonly object _lock = new();
+    (double Menu, double System, double GripSpan)? _leak;
     public double[] Delta { get; } = new double[16];
+    /// <summary>Index-style noise guards on Menu (CH4) and System (CH7).</summary>
+    public CapButtonGuard MenuGuard { get; } = new();
+    public CapButtonGuard SystemGuard { get; } = new();
 
     public FingerModel(FingerCal? cal) => SetCal(cal);
-    public void SetCal(FingerCal? cal) { lock (_lock) { _cal = cal; var b = FingerCal.Buttons(cal?.Poses); _dead = [.. FingerCal.Dead[..4], .. b.Dead]; _span = [.. (cal?.Span ?? FingerCal.DefaultSpan)[..4], .. b.Span]; if (cal is not null) { cal.Open.CopyTo(_base, 0); _have = true; } } }
-    public void Zero() { lock (_lock) _have = false; }
+    public void SetCal(FingerCal? cal) { lock (_lock) { _cal = cal; var b = FingerCal.Buttons(cal?.Poses); _leak = FingerCal.GripLeak(cal?.Poses); _dead = [.. FingerCal.Dead[..4], .. b.Dead]; _span = [.. (cal?.Span ?? FingerCal.DefaultSpan)[..4], .. b.Span]; if (cal is not null) { cal.Open.CopyTo(_base, 0); _have = true; } MenuGuard.Reset(); SystemGuard.Reset(); } }
+    public void Zero() { lock (_lock) { _have = false; MenuGuard.Reset(); SystemGuard.Reset(); } }
     /// <summary>Guard mode shifts every channel, so an uncalibrated baseline must be retaken after it changes.</summary>
-    public void GuardApplied(bool guardApplied) { lock (_lock) if (guardApplied && _cal is null) _have = false; }
+    public void GuardApplied(bool guardApplied) { lock (_lock) if (guardApplied && _cal is null) { _have = false; MenuGuard.Reset(); SystemGuard.Reset(); } }
 
+    /// <summary>Predicted grip crosstalk (counts) into Menu and System for the current middle-finger (CH6) grip delta.</summary>
+    public (double Menu, double System) GripLeak(double gripDelta)
+    {
+        double g = Math.Max(0, gripDelta);
+        return _leak is { } l
+            ? (l.Menu * Math.Clamp(g / l.GripSpan, 0, 1), l.System * Math.Clamp(g / l.GripSpan, 0, 1))
+            : (Math.Min(FingerCal.MenuLeakMax, FingerCal.MenuLeakPerGrip * g), Math.Min(FingerCal.SystemLeakMax, FingerCal.SystemLeakPerGrip * g));
+    }
+
+    /// <param name="padTouch">The thumb is on the trackpad (MI_02 PadTouch or PadClick): Menu and System hover hints are suppressed.</param>
     /// <returns>index, middle, ring, pinky, menu, system in 0..1</returns>
-    public double[] Update(ushort[] raw)
+    public double[] Update(ushort[] raw, bool padTouch = false)
     {
         lock (_lock)
         {
@@ -199,13 +230,21 @@ public sealed class FingerModel
                 Delta[i] = d;
             }
             double[] s = FingerCal.Signals(Delta), o = new double[6];
-            for (int i = 0; i < 6; i++) { o[i] = i < 4 && _cal?.Weights?[i] is { } w ? FingerFit.Out(FingerFit.Dot(w, Delta)) : Math.Clamp((s[i] - _dead[i]) / _span[i], 0, 1); if (o[i] > 0) idle = false; }
-            if (idle) for (int i = 0; i < 16; i++) _base[i] += (raw[i] - _base[i]) * 0.02;
+            for (int i = 0; i < 4; i++) o[i] = _cal?.Weights?[i] is { } w ? FingerFit.Out(FingerFit.Dot(w, Delta)) : Math.Clamp((s[i] - _dead[i]) / _span[i], 0, 1);
+            var leak = GripLeak(Delta[6]);
+            o[4] = MenuGuard.Step(Delta[4], leak.Menu, _dead[4], _span[4], padTouch);
+            o[5] = SystemGuard.Step(Delta[7], leak.System, _dead[5], _span[5], padTouch);
+            for (int i = 0; i < 6; i++) if (o[i] > 0) idle = false;
+            // Menu and System baselines follow only quiet idle noise: never an approaching thumb, nor a thumb on the trackpad beside them.
+            if (idle) for (int i = 0; i < 16; i++) if ((i != 4 || MenuGuard.Quiet) && (i != 7 || SystemGuard.Quiet)) _base[i] += (raw[i] - _base[i]) * 0.02;
             return o;
         }
     }
 
-    public static double HoverZ(short[] grid) => PadView.Center(grid).Sum;
+    /// <summary>Unified hover-start threshold shared with <see cref="ThumbTracker.NearPad"/> (no dead-zone gap).</summary>
+    public const double HoverFloor = 45, HoverSpan = 855;
+
+    public static double HoverZ(short[] grid) => PadView.Interference(grid) ? 0 : PadView.Center(grid).Sum;
 
     public static double Thumb(ButtonState? b, bool hoverOn, double? hoverZ)
     {
@@ -214,7 +253,10 @@ public sealed class FingerModel
         if (hoverZ is not { } z) return 0;
         // Without MI_02 (SteamVR owns it) a saturated matrix is the only evidence of contact.
         if (b is null && z >= 960) return hoverOn ? 0.85 : 1;
-        return hoverOn ? Math.Clamp((z - 60) / 900, 0, 0.78) : 0;
+        if (!hoverOn || z <= HoverFloor) return 0;
+        // Smooth C1 concave taper matching inverse-distance capacitance: responsive high-float (5-20 mm) into 0.78 near-contact.
+        double u = Math.Clamp((z - HoverFloor) / HoverSpan, 0, 1);
+        return 0.78 * u * (1.35 - 0.35 * u);
     }
 }
 

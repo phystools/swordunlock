@@ -172,28 +172,28 @@ static uint16_t adc_convert(uint8_t adc_idx, uint8_t mux) {
     return (uint16_t)lo | ((uint16_t)hi << 8);
 }
 
-/* Set all 15 ADC electrode pins + PB2 to either grounded guard (cfg_guard==0) or floating input (cfg_guard==1) */
+/* Set all 15 ADC electrode pins to either grounded guard (cfg_guard==0) or floating input (cfg_guard==1).
+ * The two unused NC pins PA3 (CH0) and PB2 (CH15) are ALWAYS driven LOW as a grounded EMI shield, even when
+ * cfg_guard==1 floats the finger/button electrodes: a floating PB2 right beside PB1 (CH7, System) picked up
+ * ~50/60 Hz beat hum in lockstep with CH7 on live Right hardware.
+ */
 static void electrodes_idle(void) {
     for (uint8_t i = 0; i < 15u; i++) {
         Port_t *pt = PORT_PTR(CHANNELS[i].port);
         uint8_t b = CHANNELS[i].bit;
         uint8_t m = (uint8_t)(1u << b);
         pt->PINCTRL[b] = 0x04u; /* ISC = INPUT_DISABLE, pull-up OFF */
-        if (cfg_guard == 0u) {
+        if (cfg_guard == 0u || i == 0u) {
             pt->OUTCLR = m;
             pt->DIRSET = m;
         } else {
             pt->DIRCLR = m;
         }
     }
-    /* PB2 (channel 15 digital RC pin): disable digital input buffer while idle to avoid floating-input noise near PB1 */
+    /* PB2 (channel 15 digital RC pin): input buffer disabled + grounded shield while idle */
     PORT_PINCTRL(1u, 2u) = 0x04u;
-    if (cfg_guard == 0u) {
-        PORT_OUTCLR(1u) = (1u << 2u);
-        PORT_DIRSET(1u) = (1u << 2u);
-    } else {
-        PORT_DIRCLR(1u) = (1u << 2u);
-    }
+    PORT_OUTCLR(1u) = (1u << 2u);
+    PORT_DIRSET(1u) = (1u << 2u);
 }
 
 __attribute__((noinline))
@@ -253,10 +253,12 @@ static uint16_t measure_self_cvd(uint8_t idx, uint16_t *out_va, uint16_t *out_vb
         acc += (uint16_t)(1023u + vb - va);
     }
 
-    /* Restore sensor and helper pin (PA4 or PA5) to guard state */
-    if (cfg_guard == 0u) {
+    /* Restore sensor and helper pin (PA4 or PA5) to guard state (PA3 / CH0 always returns to grounded shield) */
+    if (cfg_guard == 0u || idx == 0u) {
         pt->OUTCLR = m;
         pt->DIRSET = m;
+    }
+    if (cfg_guard == 0u) {
         PORT_OUTCLR(0u) = h_mask;
         PORT_DIRSET(0u) = h_mask;
     } else {
@@ -289,11 +291,9 @@ static uint16_t measure_pb2_rc(void) {
         }
         total += cnt;
     }
-    PORT_PINCTRL(1u, 2u) = 0x04u;
-    if (cfg_guard == 0u) {
-        PORT_OUTCLR(1u) = (1u << 2u);
-        PORT_DIRSET(1u) = (1u << 2u);
-    }
+    PORT_PINCTRL(1u, 2u) = 0x04u;   /* back to grounded shield (input buffer off) */
+    PORT_OUTCLR(1u) = (1u << 2u);
+    PORT_DIRSET(1u) = (1u << 2u);
     return total;
 }
 

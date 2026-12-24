@@ -5,7 +5,7 @@ using System.Text;
 namespace SwordUnlock.Core;
 
 /// <summary>Open-source payloads only. Stock images always come from the user's own SteamVR folder.</summary>
-public sealed record Payloads(byte[] Capscan, byte[] Hook, byte[] RfTapHook, byte[] RfPaceHook, byte[] NrfScan, byte[] NrfHook, byte[] AttinyPages);
+public sealed record Payloads(byte[] Capscan, byte[] Hook, byte[] RfTapHook, byte[] RfPaceHook, byte[] BmVrcHook, byte[] NrfScan, byte[] NrfHook, byte[] AttinyPages);
 
 /// <summary>In-memory equivalent of build_capscan.py and build_nrfscan.py. Needs no WSL, compiler or Python.</summary>
 public static class FirmwarePatcher
@@ -62,6 +62,7 @@ public static class FirmwarePatcher
         Hook(0x004323B8, p.Hook, "022801DA");
         Hook(0x0041530A, p.RfTapHook, "28780026");
         Hook(0x0041FD94, p.RfPaceHook, "F5F760FD");
+        Hook(0x00417D06, p.BmVrcHook, "20F004FF");
         p.Capscan.CopyTo(raw, Code - Base);
         return raw;
     }

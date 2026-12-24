@@ -43,6 +43,45 @@ if (args is ["bench"])
     }
     return 0;
 }
+if (args is ["buttons", ..])
+{
+    // Untouched noise check through the same FingerModel / CapButtonGuard / PadNoiseGuard / ThumbTracker path the service uses.
+    // Read-only apart from the runtime 'C' guard setting the service also sends on connect; never flashes.
+    int want = args.Length > 1 ? int.Parse(args[1]) : 100;
+    foreach (var d in HidBus.Enumerate().Where(d => !d.Bootloader && d.HasDebug))
+    {
+        using var only = DeviceLock.TryAcquire(d.Serial); if (only is null) { Console.WriteLine("In use by the app or service."); continue; }
+        var known = DeviceCache.Get(d.Serial); bool left = known?.Item1 == Hand.Left;
+        using var sh = new DebugShell(new HidDevice(d.Interfaces[3])); sh.Wake(); var link = new CapLink(sh) { };
+        bool compact = link.DetectCompact(); bool guard = link.SetGuard(true); if (guard && link.CompactSupported == true) link.PrimeScan();
+        var cal = FingerCal.Load(d.Serial); var fm = new FingerModel(cal); var pg = new PadNoiseGuard(); var tt = new ThumbTracker(); var none = new ButtonState(0, 0, 0);
+        ButtonState? btn = null; bool btnOpen = false; using var stopBtn = new CancellationTokenSource();
+        var btnThread = new Thread(() => { try { using var h2 = new HidDevice(d.Interfaces[2], true); btnOpen = true; while (!stopBtn.IsCancellationRequested) if (h2.Read(100) is { } r && ButtonState.Parse(r) is { } b) btn = b; } catch (IOException) { } }) { IsBackground = true };
+        btnThread.Start(); Thread.Sleep(300);
+        int padFrames = 0, hoverFrames = 0; double maxZ = 0;
+        int frames = 0, sysOn = 0, menuOn = 0, thumbOn = 0, tries = 0, lastSeq = -1; double hz = 0; var d7 = new List<double>(); var d4 = new List<double>(); double maxSys = 0, maxMenu = 0, maxThumb = 0;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (frames < want && tries++ < want * 4)
+        {
+            var f = link.ReadPoll(compact); if (f is null || f.Seq == lastSeq) continue; lastSeq = f.Seq;
+            var b0 = btn ?? none; bool onPad = (b0.Mask & (ButtonState.PadTouch | ButtonState.PadClick)) != 0; if (onPad) padFrames++;
+            var v = fm.Update(f.Raw, onPad); double z = 0; (double, double) c = default;
+            if (f.Pad is { } grid) { var ps = pg.Process(grid, onPad); z = ps.HoverZ; c = ps.Center; if (ps.HoverActive) hoverFrames++; maxZ = Math.Max(maxZ, z); if (args is [_, _, "dump"] && frames % 10 == 0) Console.WriteLine($"   f{frames}: interference {PadView.Interference(grid)} rawCenter {PadView.Center(grid).Sum:0} guard z {ps.HoverZ:0} rejected {ps.Rejected} active {ps.HoverActive} | " + string.Join(' ', Enumerable.Range(0, 8).Select(r => string.Join(',', grid.Skip(r * 8).Take(8))))); }
+            double down = tt.Step(b0, true, f.Pad is null ? null : z, c, v[4], v[5], left, 1 / 30.0);
+            frames++; if (v[5] > 0) sysOn++; if (v[4] > 0) menuOn++; if (down > 0) thumbOn++;
+            maxSys = Math.Max(maxSys, v[5]); maxMenu = Math.Max(maxMenu, v[4]); maxThumb = Math.Max(maxThumb, down); d7.Add(f.Raw[7]); d4.Add(f.Raw[4]);
+        }
+        hz = frames / sw.Elapsed.TotalSeconds; stopBtn.Cancel(); btnThread.Join(1000);
+        static (double Rms, double Ptp) Stat(List<double> x) { if (x.Count == 0) return (0, 0); double m = x.Average(); return (Math.Sqrt(x.Sum(y => (y - m) * (y - m)) / x.Count), x.Max() - x.Min()); }
+        var (r7, p7) = Stat(d7); var (r4, p4) = Stat(d4);
+        Console.WriteLine($"{(known is null ? "?" : known.Value.Item1.ToString())} | serial LHR-<hidden> | {(compact ? "audio f" : "legacy")} | guard ack {guard} | calibrated {cal is not null} | {frames} frames @ {hz:0.0} Hz");
+        Console.WriteLine($"   raw CH7 System RMS {r7:0.000} ptp {p7:0} | raw CH4 Menu RMS {r4:0.000} ptp {p4:0}");
+        Console.WriteLine($"   System guard: idle_rms {fm.SystemGuard.IdleRms:0.00}, dead {fm.SystemGuard.DeadZone:0.0} | Menu guard: idle_rms {fm.MenuGuard.IdleRms:0.00}, dead {fm.MenuGuard.DeadZone:0.0}");
+        Console.WriteLine($"   false System {sysOn}/{frames} (max cap_sys {maxSys:0.000}) | false Menu {menuOn}/{frames} (max cap_menu {maxMenu:0.000}) | phantom thumb {thumbOn}/{frames} (max {maxThumb:0.000})");
+        Console.WriteLine($"   MI_02 open {btnOpen}, PadTouch/PadClick frames {padFrames}/{frames} | PadNoiseGuard hover-active {hoverFrames}/{frames}, max hover Z {maxZ:0}, rejected {pg.RejectedFrames}");
+    }
+    return 0;
+}
 if (args is ["guide", ..]) return Guide(args[1], args is [_, _, "dry"], args is [_, _, var only] && only != "dry" ? only.Split(',') : null);
 if (args is ["buzz"])
 {

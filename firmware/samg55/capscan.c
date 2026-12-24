@@ -27,6 +27,7 @@ typedef void (*void_fn)(void);
 #define USB_RX_CNT       (*(volatile uint32_t *)0x2000025Cu)
 #define HID_TX_TIMED_OUT (*(volatile uint8_t  *)0x200011B8u)
 #define HID_TX_STAGED    (*(volatile uint8_t  *)0x2001B9DDu)
+#define VRC_QUEUE_CNT    (*(volatile uint32_t *)0x20019D9Cu)
 
 typedef struct {
     volatile uint32_t PER, PDR, PSR, _r0;
@@ -854,6 +855,15 @@ int rf_chunk_paced(const void *buf, uint32_t len) {
     osDelay(8);
     wdt_pet();
     return r;
+}
+
+/* Guard Valve's 40-slot vrc_queue (0x20019d64) against overflow assert (0x41e738 -> 3s WDT reset)
+ * during blocking 11.6s LWU --target=nrf52 updates when a >=95% full battery oscillates charge
+ * termination (~11.5 Hz). Hooked at 0x00417d06 (sole caller of 0x438b12 vrc_post_type8). */
+__attribute__((section(".text.rfpace"), used))
+void bm_vrc_post_guarded(void *msg) {
+    if (VRC_QUEUE_CNT >= 8u) return;
+    ((void (*)(void *))0x00438b13u)(msg);
 }
 
 /* Naked trampoline at .text.rftap hooked at 0x41530a (orig: 7828 2600 = ldrb r0,[r5,#0]; movs r6,#0) */

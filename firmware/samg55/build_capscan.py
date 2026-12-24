@@ -62,14 +62,16 @@ def main() -> int:
         print(r.stdout, r.stderr)
         return r.returncode
 
-    rftap_addr = rfpace_addr = None
+    rftap_addr = rfpace_addr = bmvrc_addr = None
     for line in r.stdout.splitlines():
         parts = line.split()
         if len(parts) == 3 and parts[2] == "rf_rx_tap_entry":
             rftap_addr = int(parts[0], 16)
         elif len(parts) == 3 and parts[2] == "rf_chunk_paced":
             rfpace_addr = int(parts[0], 16)
-    assert rftap_addr is not None and rfpace_addr is not None
+        elif len(parts) == 3 and parts[2] == "bm_vrc_post_guarded":
+            bmvrc_addr = int(parts[0], 16)
+    assert rftap_addr is not None and rfpace_addr is not None and bmvrc_addr is not None
 
     r2 = run_sh(
         "printf '.syntax unified\\n.thumb\\n.globl _start\\n_start:\\nb.w target\\n' > hook.s && "
@@ -81,7 +83,9 @@ def main() -> int:
         f"arm-none-eabi-ld -Ttext=0x0041530a --defsym=target=0x{rftap_addr:08x} hook.o -o rftap_hook.elf && "
         "arm-none-eabi-objcopy -O binary rftap_hook.elf rftap_hook.bin && "
         f"arm-none-eabi-ld -Ttext=0x0041fd94 --defsym=target=0x{rfpace_addr:08x} blhook.o -o rfpace_hook.elf && "
-        "arm-none-eabi-objcopy -O binary rfpace_hook.elf rfpace_hook.bin"
+        "arm-none-eabi-objcopy -O binary rfpace_hook.elf rfpace_hook.bin && "
+        f"arm-none-eabi-ld -Ttext=0x00417d06 --defsym=target=0x{bmvrc_addr:08x} blhook.o -o bmvrc_hook.elf && "
+        "arm-none-eabi-objcopy -O binary bmvrc_hook.elf bmvrc_hook.bin"
     )
     if r2.returncode != 0:
         print(r2.stdout, r2.stderr)
@@ -90,9 +94,11 @@ def main() -> int:
     cap_bin = (HERE / "capscan.bin").read_bytes()
     raw = bytearray(find_base_app_raw())
     orig_len = len(raw)
+    assert raw[0x00417D06 - BASE_ADDR : 0x00417D06 - BASE_ADDR + 4] == b"\x20\xf0\x04\xff"
     raw[HOOK_ADDR - BASE_ADDR : HOOK_ADDR - BASE_ADDR + 4] = (HERE / "hook.bin").read_bytes()
     raw[0x0041530A - BASE_ADDR : 0x0041530A - BASE_ADDR + 4] = (HERE / "rftap_hook.bin").read_bytes()
     raw[0x0041FD94 - BASE_ADDR : 0x0041FD94 - BASE_ADDR + 4] = (HERE / "rfpace_hook.bin").read_bytes()
+    raw[0x00417D06 - BASE_ADDR : 0x00417D06 - BASE_ADDR + 4] = (HERE / "bmvrc_hook.bin").read_bytes()
     raw.extend(b"\xFF" * ((PAYLOAD_ADDR - BASE_ADDR) - orig_len))
     raw.extend(cap_bin)
     while len(raw) % 4 != 0:

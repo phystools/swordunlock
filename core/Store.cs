@@ -49,6 +49,7 @@ public static class Paths
 public sealed record AppSettings
 {
     public bool Hover { get; init; } = true;
+    public bool PadNoiseGuard { get; init; } = true;
     public bool FloatingGuard { get; init; } = true;
     public bool Udp { get; init; }
     public bool Osc { get; init; }
@@ -56,12 +57,12 @@ public sealed record AppSettings
     /// <summary>Passively reads MI_00 and MI_02 while SteamVR runs, so games get buttons, vibration and rotation as well as fingers.</summary>
     public bool Passthrough { get; init; } = true;
 
-    public JsonObject ToJson() => new() { ["hover"] = Hover, ["floating_guard"] = FloatingGuard, ["udp"] = Udp, ["osc"] = Osc, ["vrchat"] = VrChat, ["passthrough"] = Passthrough };
+    public JsonObject ToJson() => new() { ["hover"] = Hover, ["pad_noise_guard"] = PadNoiseGuard, ["floating_guard"] = FloatingGuard, ["udp"] = Udp, ["osc"] = Osc, ["vrchat"] = VrChat, ["passthrough"] = Passthrough };
     public static AppSettings FromJson(JsonObject? o)
     {
         var d = new AppSettings();
         bool B(string k, bool def) => o?[k] is JsonValue v && v.TryGetValue(out bool b) ? b : def;
-        return new() { Hover = B("hover", d.Hover), FloatingGuard = B("floating_guard", d.FloatingGuard), Udp = B("udp", false), Osc = B("osc", false), VrChat = B("vrchat", false), Passthrough = B("passthrough", d.Passthrough) };
+        return new() { Hover = B("hover", d.Hover), PadNoiseGuard = B("pad_noise_guard", d.PadNoiseGuard), FloatingGuard = B("floating_guard", d.FloatingGuard), Udp = B("udp", false), Osc = B("osc", false), VrChat = B("vrchat", false), Passthrough = B("passthrough", d.Passthrough) };
     }
     public static AppSettings Load() { try { return FromJson(WatchmanConfig.Parse(File.ReadAllText(Paths.Settings))); } catch { return new(); } }
     public void Save() { Directory.CreateDirectory(Paths.Data); File.WriteAllText(Paths.Settings, WatchmanConfig.ToText(ToJson())); }

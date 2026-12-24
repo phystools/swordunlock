@@ -17,7 +17,7 @@
     <ProjectReference Include="../core/SwordUnlock.Core.csproj" />
     <Using Include="System.IO" />
     <Resource Include="Assets/swordunlock.ico" />
-    <Payload Include="../firmware/samg55/capscan.bin;../firmware/samg55/hook.bin;../firmware/samg55/rftap_hook.bin;../firmware/samg55/rfpace_hook.bin;../firmware/nrf52832/nrfscan.bin;../firmware/nrf52832/nrf_hook.bin;../firmware/attiny1617/attiny1617_capsense_64p.bin" />
+    <Payload Include="../firmware/samg55/capscan.bin;../firmware/samg55/hook.bin;../firmware/samg55/rftap_hook.bin;../firmware/samg55/rfpace_hook.bin;../firmware/samg55/bmvrc_hook.bin;../firmware/nrf52832/nrfscan.bin;../firmware/nrf52832/nrf_hook.bin;../firmware/attiny1617/attiny1617_capsense_64p.bin" />
     <Payload Include="../build/service/swordunlock_service.exe;../build/drivers/bin/driver_swordunlock.dll;../build/drivers/bin/swordunlock_openxr_layer.dll" />
     <Payload Include="../drivers/openvr/driver.vrdrivermanifest;../drivers/openvr/resources/settings/default.vrsettings;../drivers/openvr/resources/input/swordunlock_profile.json;../drivers/openxr/XR_API_LAYER_PHYSTOOLS_swordunlock_hand_tracking.json" />
     <Payload Include="../THIRD_PARTY_NOTICES.txt" />

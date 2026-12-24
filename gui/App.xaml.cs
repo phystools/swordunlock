@@ -51,7 +51,7 @@ static class Assets
         var b = new byte[s.Length]; s.ReadExactly(b); return b;
     }
     static Payloads? _p;
-    public static Payloads Payloads => _p ??= new(Get("capscan.bin"), Get("hook.bin"), Get("rftap_hook.bin"), Get("rfpace_hook.bin"), Get("nrfscan.bin"), Get("nrf_hook.bin"), Get("attiny1617_capsense_64p.bin"));
+    public static Payloads Payloads => _p ??= new(Get("capscan.bin"), Get("hook.bin"), Get("rftap_hook.bin"), Get("rfpace_hook.bin"), Get("bmvrc_hook.bin"), Get("nrfscan.bin"), Get("nrf_hook.bin"), Get("attiny1617_capsense_64p.bin"));
     public static IEnumerable<(string, byte[])> InstallFiles() =>
     [
         (Integration.ServiceExe, Get("swordunlock_service.exe")),

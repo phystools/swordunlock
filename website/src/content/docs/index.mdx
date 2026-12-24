@@ -39,13 +39,13 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
     Capturing and disassembling all <code>16 KB</code> of <code>ATtiny1617</code> flash &amp; fuses over pure USB proved every Sword shipped with Pimax's <strong><code>1,620 B</code> <code>STK500v1</code> bootloader</strong> (<code>BOOTEND = 8</code>) and <strong>100% blank <code>0xFF</code> application flash</strong> at <code>0x0800..0x3FFF</code>.
   </Card>
   <Card title="Open-Source 16-Ch CAP1617v1 Firmware" icon="rocket">
-    <code>attiny1617_capsense.c</code> (<code>2,368 B</code>, <code>37 &times; 64 B</code> pages) scans all <code>15</code> hardware <code>ADC0</code>/<code>ADC1</code> handle electrodes via <strong>differential CVD</strong> with <strong>4&times; interleaved oversampling on CH4 (Menu) &amp; CH7 (System) (+6 dB SNR)</strong> and default floating guard (<code>cfg_guard = 1</code>) in <code>~13.3 ms</code>.
+    <code>attiny1617_capsense.c</code> (<code>2,368 B</code>, <code>37 &times; 64 B</code> pages) scans all <code>15</code> hardware <code>ADC0</code>/<code>ADC1</code> handle electrodes via <strong>differential CVD</strong> with <strong>4&times; interleaved oversampling on CH4 (Menu) &amp; CH7 (System)</strong> and default floating guard (<code>cfg_guard = 1</code>) — verified live on Left (CH4 <code>2.20&times;</code>, CH7 <code>1.21&times;</code> RMS drop) &amp; Right (CH4 <code>4.46&times;</code> RMS drop) at <code>~30–31 Hz</code>.
   </Card>
   <Card title="Windows App, 3D Viewer & VR Drivers" icon="laptop">
-    Self-contained <code>SwordUnlockSetup.exe</code> (zero Python/WSL at runtime) bundles a 60 FPS WPF dual-hand 3D viewer, NativeAOT <code>swordunlock_service.exe</code>, SteamVR <code>driver_swordunlock</code> (31-bone Index skeleton), and OpenXR <code>XR_EXT_hand_tracking</code> layer.
+    Self-contained <code>SwordUnlockSetup.exe</code> (zero Python/WSL at runtime) bundles a 60 FPS WPF dual-hand 3D viewer, <strong>Trackpad Noise Guard</strong> &amp; smooth 3D <strong>floating thumb</strong> tracking, NativeAOT <code>swordunlock_service.exe</code>, SteamVR <code>driver_swordunlock</code> (31-bone Index skeleton), and OpenXR <code>XR_EXT_hand_tracking</code> layer.
   </Card>
   <Card title="Hardened capscan & 99.997% Soak" icon="approve-check">
-    Single-chunk 8-byte <code>audio g</code> / <code>audio f</code> / <code>audio p</code> (CRC-8/SMBUS), <code>usb_rx_realign()</code> (<code>0 / 124,492</code> RX garbles), paced <code>&le; 62 B</code> TX, upper-SRAM scratch (<code>&ge; 464 B</code> stack headroom), <code>do_peek</code> <code>ERR_ADDR</code>, and <code>RSTC_SR</code> — verified <strong>99.9968%</strong> with <strong>0 restarts</strong> over <code>90.25 min</code> live SteamVR soak.
+    Single-chunk 8-byte <code>audio g</code> / <code>audio f</code> / <code>audio p</code> (CRC-8/SMBUS, <code>~30–31 Hz</code> live on both hands), <code>bm_vrc_post_guarded</code> (fixes full-battery <code>--target=nrf52</code>), <code>usb_rx_realign()</code> (<code>0 / 124,492</code> RX garbles), paced <code>&le; 62 B</code> TX, upper-SRAM scratch (<code>&ge; 464 B</code> stack headroom), and <code>RSTC_SR</code> — verified <strong>99.9968%</strong> with <strong>0 restarts</strong> over <code>90.25 min</code> live SteamVR soak.
   </Card>
   <Card title="Dual-Hand Verified & 4208 mV Guarded" icon="warning">
     Verified on both <strong>Right (<code>SWORD_MB_R_DVT2</code>)</strong> and <strong>Left (<code>SWORD_MB_L</code>)</strong> hardware with automatic 180&deg; Left IMU calibration, mandatory per-serial backups, <code>4208 mV</code> Sony NP-BX1 charge guard, <code>trigger = false</code>, and brick-proof <code>BOOTEND = 8</code> protection.
@@ -67,7 +67,7 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
 ## Quick Start
 
 :::note[Windows Installer, VR Drivers &amp; Verification Status]
-`SwordUnlockSetup.exe`, `driver_swordunlock` (OpenVR), and `XR_API_LAYER_PHYSTOOLS_swordunlock_hand_tracking` (OpenXR) are built, passing **154 C# + C++ OpenVR/OpenXR tests**, and live-verified on attached Left hardware + real SteamVR (including the 90.25-minute closed &amp; open SteamVR soak). See **[Windows App, 3D Viewer &amp; VR Drivers](/swordunlock/guides/app-and-vr-drivers/)** for screenshots, settings, and the complete verified-vs-pending matrix (including pending GUI stock-unit unlock, physical base-station 6-DOF, VRChat, and post-battery-pop ATtiny CH4/CH7 AFTER RMS capture).
+`SwordUnlockSetup.exe`, `driver_swordunlock` (OpenVR), and `XR_API_LAYER_PHYSTOOLS_swordunlock_hand_tracking` (OpenXR) are built, passing **168 C# + C++ OpenVR/OpenXR tests**, and live-verified on both attached Left &amp; Right hardware + real SteamVR (including the 90.25-minute closed &amp; open SteamVR soak, dual-hand ~30–31 Hz `audio f`/`audio g` + CH4/CH7 AFTER RMS captures, full-battery `--target=nrf52` `bm_vrc_post_guarded` verification, and `0 / 50` phantom hover `PadNoiseGuard` verification). See **[Windows App, 3D Viewer &amp; VR Drivers](/swordunlock/guides/app-and-vr-drivers/)** for screenshots, settings, and the complete verified-vs-pending matrix.
 :::
 
 <Tabs>
@@ -76,7 +76,7 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
     git clone https://github.com/phystools/swordunlock.git
     cd swordunlock
 
-    # Builds firmware payloads (if missing), NativeAOT service, OpenVR & OpenXR drivers, runs 154+ tests, and packs dist\SwordUnlockSetup.exe
+    # Builds firmware payloads (if missing), NativeAOT service, OpenVR & OpenXR drivers, runs 168+ tests, and packs dist\SwordUnlockSetup.exe
     powershell -ExecutionPolicy Bypass -File build.ps1 -Test
 
     # Preview the 3D live viewer with dual demo hands (no controller required)

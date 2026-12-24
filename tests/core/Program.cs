@@ -8,7 +8,7 @@ void Check(bool ok, string name) { lock (gate!) { if (ok) pass++; else { fail++;
 void Throws(Action a, string name) { try { a(); Check(false, name); } catch (Exception) { Check(true, name); } }
 string repo = args.Length > 0 ? args[0] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../.."));
 byte[] F(string p) => File.ReadAllBytes(Path.Combine(repo, "firmware", p));
-var pl = new Payloads(F("samg55/capscan.bin"), F("samg55/hook.bin"), F("samg55/rftap_hook.bin"), F("samg55/rfpace_hook.bin"), F("nrf52832/nrfscan.bin"), F("nrf52832/nrf_hook.bin"), F("attiny1617/attiny1617_capsense_64p.bin"));
+var pl = new Payloads(F("samg55/capscan.bin"), F("samg55/hook.bin"), F("samg55/rftap_hook.bin"), F("samg55/rfpace_hook.bin"), F("samg55/bmvrc_hook.bin"), F("nrf52832/nrfscan.bin"), F("nrf52832/nrf_hook.bin"), F("attiny1617/attiny1617_capsense_64p.bin"));
 
 JsonObject Cfg(string role, string model, string sn, string fw = "{\"trackpad_z_on\":1400}") => WatchmanConfig.Parse($$"""
  {"device_serial_number":"{{sn}}","tracked_controller_role":"{{role}}","model_number":"{{model}}","lighthouse_config":{"x":[0.123456789012345678]},
@@ -348,8 +348,8 @@ void Fingers()
     var none = new ButtonState(0, 0, 0);
     Check(Is(Thumb(new(ButtonState.PadTouch, .6f, -.3f), 0, (0, 0), 0, 0, false, .06), .85, .6, -.3) && Is(Thumb(new(ButtonState.PadTouch, .6f, -.3f), 0, (0, 0), 0, 0, true), .85, -.6, -.3), "a touch moves the thumb within 60 ms, mirrored on the left hand");
     Check(Is(Thumb(none, 0, (0, 0), .5, 0), .85, HandSkeleton.MenuX, HandSkeleton.MenuY) && Is(Thumb(none, 0, (0, 0), 0, .5), .85, HandSkeleton.SystemX, HandSkeleton.SystemY) && Is(Thumb(new(ButtonState.System, 0, 0), 0, (0, 0), 0, 0), 1, HandSkeleton.SystemX, HandSkeleton.SystemY), "the thumb rests on Menu and System");
-    var hov = Thumb(none, 500, (-.5, .6), 0, 0); var hovMenu = Thumb(none, 0, (0, 0), .2, 0); var idle = Thumb(none, 80, (.9, .9), .05, 0);
-    Check(hov.Down is > .4 and < .6 && Math.Abs(hov.X + .5) < .03 && hovMenu.Down is > .3 and < .6 && Math.Abs(hovMenu.X - HandSkeleton.MenuX) < .03 && idle.Down < .05 && idle.X < 0, "hover follows the thumb over the pad and over Menu, and ignores noise");
+    var hov = Thumb(none, 500, (-.5, .6), 0, 0); var hovMenu = Thumb(none, 0, (0, 0), .2, 0); var idle = Thumb(none, 30, (.9, .9), .05, 0);
+    Check(hov.Down is > .4 and < .6 && Math.Abs(hov.X + .5) < .03 && hovMenu.Down is > .3 and < .6 && Math.Abs(hovMenu.X - HandSkeleton.MenuX) < .03 && idle.Down == 0 && idle.X < 0, "hover follows the thumb over the pad and over Menu, and ignores noise");
     Check(Math.Abs(HandSkeleton.Unpack(HandSkeleton.Pack(-1.53)) + 1.53) < .013, "thumb position survives packing");
     // Menu and System ranges: a hard grip leaks 9 counts into System on a real hand, and that must not read as a thumb.
     double[] P(double m, double y2) { var q = new double[16]; Array.Fill(q, 9000); q[4] += m; q[7] += y2; return q; }
@@ -367,7 +367,199 @@ void Fingers()
     string dump = "audio peek 0x2001aef4 32\r\n" + string.Concat(Enumerable.Range(0, 8).Select(i => $"{0x2001aef4 + i * 16:x8}: 000cffea 000cfff6 0004ffee {(i == 2 ? "00640002" : "001c0002")}\r\n")) + "\r\n# ";
     var pad = ShellQueries.ParseCirque(dump); Check(pad is { Length: 64 } && pad[0 * 8 + 7] == -22 && pad.Count(v => v == 100) == 1 && pad[7 * 8 + 5] == 100, "pad matrix parses the controller's real output");
     Check(ShellQueries.ParseCirque(dump[..150]) is null && FingerModel.Thumb(new(ButtonState.Menu, 0, 0), true, 0) == 1, "short pad reads are rejected; pressing Menu lowers the thumb");
-    var st = AppSettings.FromJson(null); Check(st.Passthrough && AppSettings.FromJson((st with { Passthrough = false }).ToJson()).Passthrough == false, "games get everything by default, and it can be turned off");
+    var st = AppSettings.FromJson(null); Check(st.Passthrough && st.PadNoiseGuard && AppSettings.FromJson((st with { Passthrough = false, PadNoiseGuard = false }).ToJson()) is { Passthrough: false, PadNoiseGuard: false }, "games get everything and pad noise guard by default, and both can be turned off");
+
+    // ---- Trackpad Noise Guard tests ----
+    short[] MakeBlob(double qx, double qy, double amp, short[]? baseGrid = null)
+    {
+        double cc = 3.5 + qx * 3.5, rr = 3.5 - qy * 3.5;
+        var outG = new short[64];
+        for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++)
+        {
+            double bVal = baseGrid is null ? 0 : baseGrid[r * 8 + c];
+            outG[r * 8 + c] = (short)Math.Round(bVal + amp * Math.Exp(-(Math.Pow(r - rr, 2) + Math.Pow(c - cc, 2)) / 4.5));
+        }
+        return outG;
+    }
+    // 1. Resting baseline drift subtraction (including static negative cells like live Right hardware + slow thermal drift).
+    var ng = new PadNoiseGuard();
+    short[] restDc = [.. Enumerable.Range(0, 64).Select(i => (short)(i is >= 9 and <= 54 ? -48 + (i % 7) * 5 : 14 - (i % 5) * 4))];
+    bool allZeroAtRest = true;
+    for (int fIdx = 0; fIdx < 20; fIdx++)
+    {
+        short[] drifted = [.. restDc.Select(v => (short)(v + fIdx))]; // slow +1/frame thermal drift up to +19
+        var ps = ng.Process(drifted);
+        if (ps.HoverZ != 0 || ps.HoverActive || ps.Grid.Any(v => v != 0)) allZeroAtRest = false;
+    }
+    Check(allZeroAtRest && ng.BaselineReady, "PadNoiseGuard: resting DC offsets and slow drift subtract cleanly to zero");
+
+    // 2. Negative-stripe, alternating-row stripe (+90/-40), and diffuse common-mode shift (+55): 5+ consecutive frames NEVER accepted.
+    short[] altRow = [.. Enumerable.Range(0, 64).Select(i => (short)(restDc[i] + ((i / 8) % 2 == 0 ? 90 : -40)))];
+    short[] diffuseShift = [.. restDc.Select(v => (short)(v + 60))];
+    var ngEmi = new PadNoiseGuard();
+    for (int k = 0; k < 5; k++) ngEmi.Process(restDc);
+    bool neverAccepted = true;
+    foreach (var badGrid in new[] { stripes, altRow, diffuseShift })
+    {
+        Check(PadView.Interference(badGrid), "PadView.Interference detects all 3 EMI patterns");
+        for (int k = 0; k < 5; k++)
+        {
+            var ps = ngEmi.Process(badGrid);
+            if (!ps.Rejected || ps.HoverZ != 0 || ps.HoverActive || ps.Grid.Any(v => v != 0)) neverAccepted = false;
+        }
+    }
+    Check(neverAccepted && ngEmi.RejectedFrames == 15, "PadNoiseGuard: 5+ consecutive interference frames of every pattern are NEVER accepted");
+
+    // 3. Interference arriving during active hover holds briefly (<=2 frames) then decays cleanly without leaking stripes.
+    var ngMid = new PadNoiseGuard();
+    for (int k = 0; k < 5; k++) ngMid.Process(restDc);
+    short[] midBlob = MakeBlob(0.5, 0.5, 110, restDc);
+    ngMid.Process(midBlob);
+    var activeBefore = ngMid.Process(midBlob);
+    var hold1 = ngMid.Process(stripes);
+    var hold2 = ngMid.Process(stripes);
+    var decay3 = ngMid.Process(stripes);
+    var decayLater = decay3;
+    for (int k = 0; k < 15; k++) decayLater = ngMid.Process(stripes);
+    Check(activeBefore.HoverActive && activeBefore.HoverZ > 400
+        && hold1.Rejected && Math.Abs(hold1.HoverZ - activeBefore.HoverZ) < 1e-6
+        && hold2.Rejected && Math.Abs(hold2.HoverZ - activeBefore.HoverZ) < 1e-6
+        && decay3.Rejected && decay3.HoverZ < hold2.HoverZ
+        && decayLater.Rejected && !decayLater.HoverActive && decayLater.HoverZ == 0 && decayLater.Grid.All(v => v == 0),
+        "PadNoiseGuard: EMI during active hover holds 2 frames then decays cleanly to zero");
+
+    // 4. Single-frame spike rejection (even giant localized 1-frame spike) vs 2-frame onset confirmation + hysteresis.
+    var ngSp = new PadNoiseGuard();
+    for (int k = 0; k < 5; k++) ngSp.Process(restDc);
+    short[] spike = MakeBlob(0.0, 0.0, 220, restDc);
+    var sp1 = ngSp.Process(spike);
+    var spBack = ngSp.Process(restDc);
+    Check(!sp1.HoverActive && sp1.HoverZ == 0 && sp1.Grid.All(v => v == 0) && !spBack.HoverActive && spBack.HoverZ == 0, "PadNoiseGuard: single-frame localized spike is rejected");
+    // Real localized floating thumb passes on frame 2 and stays active through hysteresis band (ExitZ < z < EnterZ) until lifting away.
+    short[] realFloat = MakeBlob(0.6, -0.6, 55, restDc);
+    short[] lightStay = MakeBlob(0.6, -0.6, 31, restDc); // below EnterPeak/EnterZ, above ExitPeak/ExitZ
+    var f1 = ngSp.Process(realFloat);
+    var f2 = ngSp.Process(realFloat);
+    var fStay = ngSp.Process(lightStay);
+    var fOff = ngSp.Process(restDc);
+    Check(!f1.HoverActive && f2.HoverActive && f2.HoverZ > ThumbTracker.NearPad && f2.Center.X > 0.45 && f2.Center.Y < -0.45
+        && fStay.HoverActive && fStay.HoverZ > 0 && !fOff.HoverActive && fOff.HoverZ == 0,
+        "PadNoiseGuard: 2-frame onset confirmation, accurate floating centroid over negative baseline, and hysteresis exit");
+
+    // 5. Noise Guard OFF bypass passes raw grid cleanly without baseline subtraction or onset delay.
+    var ngOff = new PadNoiseGuard();
+    var rawOut = ngOff.Process(blob, touching: false, enabled: false);
+    Check(!rawOut.Rejected && rawOut.HoverZ > 1000 && rawOut.Grid.SequenceEqual(blob), "PadNoiseGuard: OFF mode bypasses filtering cleanly");
+    // 6. Cold start onto a pad that only shows diffuse offsets / EMI (seen live on Right): no baseline is guessed and nothing hovers.
+    var ngCold = new PadNoiseGuard(); bool coldQuiet = true;
+    for (int k = 0; k < 30; k++) { var ps = ngCold.Process(k % 3 == 0 ? diffuseShift : MakeBlob(0, -0.3, 40, diffuseShift)); if (ps.HoverActive || ps.HoverZ != 0) coldQuiet = false; }
+    Check(coldQuiet && !ngCold.BaselineReady, "PadNoiseGuard: cold start without a clean resting frame never reports a phantom hover");
+
+    // ---- Floating Thumb Tracking tests ----
+    // 1. Unified NearPad/HoverFloor: light floating thumb (z=80, MI_02 touch=0) tracks all 4 quadrants smoothly with zero dead-zone gap.
+    bool allQuadsOk = true;
+    foreach (var (qx, qy) in new[] { (-0.65, 0.65), (0.65, 0.65), (-0.65, -0.65), (0.65, -0.65) })
+    {
+        var ft = Thumb(none, 80, (qx, qy), 0, 0, left: false, seconds: 0.8);
+        var ftL = Thumb(none, 80, (qx, qy), 0, 0, left: true, seconds: 0.8);
+        if (!(ft.Down is > 0.02 and < 0.10 && Math.Abs(ft.X - qx) < 0.05 && Math.Abs(ft.Y - qy) < 0.05
+            && Math.Abs(ftL.X + qx) < 0.05 && Math.Abs(ftL.Y - qy) < 0.05)) allQuadsOk = false;
+    }
+    Check(allQuadsOk, "floating thumb: light high-hover (z=80, touch=0) tracks all 4 quadrants on both hands with zero dead-zone");
+
+    // 2. Smooth monotonic floating height interpolation: 0 (away) -> 0.04..0.78 (floating) -> 0.85 (touch) -> 1.0 (click).
+    double[] zSteps = [0, 45, 80, 150, 300, 500, 700, 900];
+    double[] cSteps = [.. zSteps.Select(z => FingerModel.Thumb(none, true, z))];
+    bool mono = cSteps[0] == 0 && cSteps[1] == 0 && cSteps[2] > 0.03 && cSteps[^1] <= 0.7801 && cSteps[^1] >= 0.779;
+    for (int i = 2; i < cSteps.Length; i++) if (cSteps[i] <= cSteps[i - 1]) mono = false;
+    Check(mono && FingerModel.Thumb(new(ButtonState.PadTouch, 0, 0), true, 900) == 0.85 && FingerModel.Thumb(new(ButtonState.PadClick, 0, 0), true, 900) == 1.0,
+        "floating thumb: smooth monotonic height interpolation 0 -> 0.78 -> 0.85 -> 1.0");
+
+    // 3. Confidence-weighted EMA: strong near-hover converges faster than light high-hover.
+    var kLight = new ThumbTracker(); var kNear = new ThumbTracker();
+    for (int i = 0; i < 12; i++) { kLight.Step(none, true, 70, (0.8, -0.6), 0, 0, false, 0.005); kNear.Step(none, true, 500, (0.8, -0.6), 0, 0, false, 0.005); }
+    Check(kNear.X > kLight.X + 0.15 && kLight.X > -0.4, "floating thumb: confidence-weighted EMA is smoother at high float and crisper near pad");
+
+    // 4. Smooth handoff: floating over pad <-> hovering over Menu <-> hovering over System <-> touching pad (no snap to RestX/RestY).
+    var tr = new ThumbTracker();
+    for (int i = 0; i < 60; i++) tr.Step(none, true, 300, (0.4, 0.2), 0, 0, false, 0.01);
+    double xPad = tr.X, yPad = tr.Y;
+    for (int i = 0; i < 40; i++) tr.Step(none, true, 120, (-0.3, -0.1), 0.22, 0, false, 0.01);
+    double xMidMenu = tr.X;
+    for (int i = 0; i < 60; i++) tr.Step(none, true, 0, (0, 0), 0.30, 0, false, 0.01);
+    double xMenu = tr.X;
+    for (int i = 0; i < 60; i++) tr.Step(none, true, 0, (0, 0), 0, 0.30, false, 0.01);
+    double xSys = tr.X, ySys = tr.Y;
+    double dTouch = 0;
+    for (int i = 0; i < 20; i++) dTouch = tr.Step(new(ButtonState.PadTouch, 0.5f, -0.4f), true, 900, (0.5, -0.4), 0, 0, false, 0.01);
+    Check(xPad > 0.3 && xMidMenu < xPad && xMidMenu > xMenu && Math.Abs(xMenu - HandSkeleton.MenuX) < 0.08
+        && Math.Abs(xSys - HandSkeleton.SystemX) < 0.08 && Math.Abs(ySys - HandSkeleton.SystemY) < 0.08
+        && Math.Abs(dTouch - 0.85) < 1e-6 && Math.Abs(tr.X - 0.5) < 0.05 && Math.Abs(tr.Y + 0.4) < 0.05,
+        "floating thumb: smooth handoff pad float <-> Menu hover <-> System hover <-> pad touch");
+
+    // 5. Hover OFF remains strictly touch-only (never tracks floating hoverZ or button hover).
+    var tOff = new ThumbTracker();
+    double dOff = 0;
+    for (int i = 0; i < 60; i++) dOff = tOff.Step(none, false, 500, (0.7, -0.7), 0.25, 0, false, 0.01);
+    Check(dOff == 0 && Math.Abs(tOff.X + 0.4) < 1e-6 && Math.Abs(tOff.Y - 0.5) < 1e-6, "floating thumb: Hover OFF stays strictly touch-only");
+
+    // ---- Index-style Menu (CH4) / System (CH7) cap button guard ----
+    var cr = new Random(11); double G() => Math.Sqrt(-2 * Math.Log(1 - cr.NextDouble())) * Math.Cos(2 * Math.PI * cr.NextDouble());
+    ushort[] R16(double menu, double sys, double grip = 0) { var r = new ushort[16]; Array.Fill(r, (ushort)9000); r[4] = (ushort)Math.Round(12437 + menu); r[6] = (ushort)Math.Round(9000 + grip); r[7] = (ushort)Math.Round(12767 + sys); return r; }
+    double Old(FingerModel fm, int ch) => Math.Clamp((fm.Delta[ch] - (ch == 4 ? FingerCal.Dead[4] : FingerCal.Dead[5])) / (ch == 4 ? FingerCal.DefaultSpan[4] : FingerCal.DefaultSpan[5]), 0, 1);
+    // (a) 50/60 Hz mains hum aliased at the ~29.7 Hz scan rate (~4.4 RMS on System like live Right, 0.7 RMS on Menu) never reads as a thumb.
+    var mh = new FingerModel(null); int falseSys = 0, falseMenu = 0, oldSys = 0, humFrames = 3000; double humSq = 0;
+    for (int k = 0; k < humFrames; k++)
+    {
+        double tt = k / 29.7, n7 = 3.5 * Math.Sin(2 * Math.PI * 50 * tt + .3) + 3.5 * Math.Sin(2 * Math.PI * 60 * tt + 1.1) + 2.67 * G();
+        humSq += n7 * n7; var o = mh.Update(R16(.7 * G(), n7));
+        if (o[5] > 0) falseSys++; if (o[4] > 0) falseMenu++; if (Old(mh, 7) >= ThumbTracker.Hint) oldSys++;
+    }
+    double humRms = Math.Sqrt(humSq / humFrames);
+    Console.WriteLine($"cap buttons: {humRms:0.00} RMS System hum -> {falseSys}/{humFrames} false System (plain range: {oldSys}/{humFrames}), idle_rms {mh.SystemGuard.IdleRms:0.00}, dead {mh.SystemGuard.DeadZone:0.0}");
+    Check(humRms is > 4.0 and < 4.8 && falseSys == 0 && falseMenu == 0 && oldSys > 0, $"cap buttons: {humRms:0.00} RMS 50/60 Hz System hum gives 0 false System / Menu hover or touch (got {falseSys}, {falseMenu}; plain range {oldSys})");
+    // (b) A hard grip (CH6 +650) leaking +9 into System and +1 into Menu never reads as a thumb, with built-in ranges and with a recorded grip.
+    int GripFalse(FingerModel fm)
+    {
+        int bad = 0; for (int k = 0; k < 30; k++) fm.Update(R16(.7 * G(), 1.5 * G()));
+        for (int k = 0; k < 600; k++) { double gs = Math.Min(1, k / 10.0); var o = fm.Update(R16(gs + .7 * G(), 9 * gs + 1.5 * G(), 650 * gs)); if (o[4] > 0 || o[5] > 0) bad++; }
+        return bad;
+    }
+    double[] Pose(double menu, double sys, double grip) => [.. R16(menu, sys, grip).Select(x => (double)x)];
+    var gripCal = new FingerCal(Pose(0, 0, 0), [.. FingerCal.DefaultSpan]) { Poses = [Pose(0, 0, 0), Pose(1, 9, 650), Pose(1, 8, 640), Pose(1, 8, 300), Pose(1, 7, 620), Pose(1, 6, 600), Pose(31, 9, 650), Pose(1, 40, 650)] };
+    var leakFit = FingerCal.GripLeak(gripCal.Poses);
+    int gripBuiltIn = GripFalse(new FingerModel(null)), gripLearned = GripFalse(new FingerModel(gripCal));
+    Check(leakFit is { Menu: 1, System: 9, GripSpan: 650 } && gripBuiltIn == 0 && gripLearned == 0 && new FingerModel(null).GripLeak(650) is { System: > 7.7 and <= 10 } && new FingerModel(null).GripLeak(5000).System == FingerCal.SystemLeakMax,
+        $"cap buttons: hard grip (+650 grip, +9 System leak) gives 0 false System / Menu (built-in {gripBuiltIn}, learned {gripLearned})");
+    // (c) A real thumb hovering then resting on System (and Menu) triggers cleanly, with Schmitt hysteresis and no chatter at the boundary.
+    (int Changes, double Hover, double Touch, bool Button) Press(int ch, FingerModel fm, double hoverAt, double touchAt, double grip = 0)
+    {
+        var gd = ch == 4 ? fm.MenuGuard : fm.SystemGuard; int idx = ch == 4 ? 4 : 5, changes = 0; var prevState = gd.State; double hoverOut = 1, touchOut = 1; bool button = true;
+        double[] Step(double val) { var o = fm.Update(ch == 4 ? R16(val + 1.2 * G(), 1.2 * G(), grip) : R16(1.2 * G(), val + 1.2 * G(), grip)); if (gd.State != prevState) { changes++; prevState = gd.State; } return o; }
+        for (int k = 0; k < 60; k++) Step(0);
+        for (int k = 0; k < 10; k++) Step(hoverAt * k / 10);
+        for (int k = 0; k < 90; k++) { var o = Step(hoverAt); if (k >= 3) { hoverOut = Math.Min(hoverOut, o[idx] >= ThumbTracker.Hint && o[idx] < ThumbTracker.Contact ? 1 : 0); } }
+        for (int k = 0; k < 120; k++) { var o = Step(touchAt); if (k >= 3) { touchOut = Math.Min(touchOut, o[idx]); button &= ThumbTracker.Where(null, null, o[4], o[5]) == ThumbAt.Button; } }
+        for (int k = 0; k < 30; k++) Step(0);
+        return (changes, hoverOut, touchOut, button && gd.State == CapButtonGuard.Level.Idle);
+    }
+    var sysPress = Press(7, new FingerModel(null), 15, 32); var menuPress = Press(4, new FingerModel(null), 16, 38); var sysGrip = Press(7, new FingerModel(gripCal), 9 + 13, 40, 650);
+    Check(sysPress is { Changes: 3, Hover: 1, Touch: >= ThumbTracker.Contact, Button: true } && menuPress is { Changes: 3, Hover: 1, Touch: >= ThumbTracker.Contact, Button: true } && sysGrip is { Changes: 3, Touch: >= ThumbTracker.Contact, Button: true },
+        $"cap buttons: real thumb hover -> touch -> release on System / Menu is clean (changes {sysPress.Changes}/{menuPress.Changes}/{sysGrip.Changes}, touch {sysPress.Touch:0.00}/{menuPress.Touch:0.00}/{sysGrip.Touch:0.00})");
+    var edge = new FingerModel(null); int edgeChanges = 0, plainFlips = 0; var edgeLast = CapButtonGuard.Level.Idle; bool plainOn = false;
+    for (int k = 0; k < 60; k++) edge.Update(R16(1.2 * G(), 1.2 * G()));
+    for (int k = 0; k < 600; k++)
+    {
+        edge.Update(R16(1.2 * G(), 19 + 1.2 * G()));   // thumb parked right at the System contact boundary
+        if (edge.SystemGuard.State != edgeLast) { edgeChanges++; edgeLast = edge.SystemGuard.State; }
+        bool on = Old(edge, 7) >= ThumbTracker.Contact; if (on != plainOn) { plainFlips++; plainOn = on; }
+    }
+    Check(edgeChanges <= 2 && plainFlips > 10, $"cap buttons: a thumb parked at the contact boundary does not chatter ({edgeChanges} changes in 600 frames; plain range flips {plainFlips})");
+    // (d) While the thumb is on the trackpad (MI_02 PadTouch / PadClick), its proximity is never a Menu / System hover hint.
+    var mp = new FingerModel(null); int padHints = 0; for (int k = 0; k < 60; k++) mp.Update(R16(1.2 * G(), 1.2 * G()));
+    for (int k = 0; k < 120; k++) { var o = mp.Update(R16(16 + 1.2 * G(), 15 + 1.2 * G()), padTouch: true); if (o[4] > 0 || o[5] > 0) padHints++; }
+    double afterPad = 0; for (int k = 0; k < 4; k++) afterPad = mp.Update(R16(16 + 1.2 * G(), 15 + 1.2 * G())).Max();
+    Check(padHints == 0 && afterPad >= ThumbTracker.Hint, $"cap buttons: active PadTouch suppresses Menu / System hover ({padHints} hints), which returns once the thumb leaves the pad");
 }
 
 void Shm()

@@ -189,9 +189,12 @@ public sealed class HandPanel : StackPanel
         for (int i = 0; i < 16; i++) _bars.Raw[i] = on ? h.Delta[i] : 0;
         bool touch = on && (h.Reserved[0] & SwordHandState.ButtonsLive) != 0 && (h.BtnMask & (ButtonState.PadTouch | ButtonState.PadClick)) != 0;
         _heat.Live = touch ? new(h.PadX, h.PadY) : null;
+        double fx = HandSkeleton.Unpack(h.Reserved[2]) * (h.Role == 1 ? -1 : 1), fy = HandSkeleton.Unpack(h.Reserved[3]);
+        bool floating = on && !touch && h.ThumbHoverOn == 1 && h.ThumbHoverZ > ThumbTracker.NearPad && h.CapMenu < ThumbTracker.Contact && h.CapSys < ThumbTracker.Contact && fx is >= -1.15 and <= 1.15 && fy is >= -1.15 and <= 1.15;
+        _heat.Float = floating ? new(Math.Clamp(fx, -1, 1), Math.Clamp(fy, -1, 1)) : null;
         fixed (short* g = h.Cirque)
             if (touch) PadView.Live(new(g, 64), h.PadX, h.PadY, _heat.V); else for (int i = 0; i < 64; i++) _heat.V[i] = on ? g[i] : 0;
-        _touch.Text = on ? $"Thumb {h.Curl[0] * 100:0}%, {h.ThumbHoverOn switch { 0 => "hover off", 2 => "pad hover paused because the controller restarted", _ => $"hover signal {h.ThumbHoverZ:0}" }}{Near("Menu", h.CapMenu)}{Near("System", h.CapSys)}" : "";
+        _touch.Text = on ? $"Thumb {h.Curl[0] * 100:0}%, {h.ThumbHoverOn switch { 0 => "hover off", 2 => "pad hover paused because the controller restarted", _ => floating ? $"floating ({h.ThumbHoverZ:0})" : $"hover signal {h.ThumbHoverZ:0}" }}{Near("Menu", h.CapMenu)}{Near("System", h.CapSys)}" : "";
         _bars.InvalidateVisual(); _heat.InvalidateVisual();
     }
 
@@ -217,7 +220,7 @@ public sealed class HandPanel : StackPanel
     }
     sealed class Heat : FrameworkElement
     {
-        public readonly double[] V = new double[64]; readonly double[] _show = new double[64]; public Point? Live;
+        public readonly double[] V = new double[64]; readonly double[] _show = new double[64]; public Point? Live, Float;
         static readonly Brush[] Ramp = [.. Enumerable.Range(0, 33).Select(i => { double t = i / 32.0; var b = new SolidColorBrush(Color.FromRgb((byte)(39 + (242 - 39) * t), (byte)(44 + (169 - 44) * t), (byte)(49 + (59 - 49) * t))); b.Freeze(); return (Brush)b; })];
         protected override void OnRender(DrawingContext d)
         {
@@ -225,6 +228,7 @@ public sealed class HandPanel : StackPanel
             double c = ActualWidth / 8, k = Live is null ? .25 : 1;
             for (int i = 0; i < 64; i++) { _show[i] += (V[i] - _show[i]) * k; d.DrawRoundedRectangle(Ramp[(int)Math.Clamp(_show[i] / 260 * 32, 0, 32)], null, new(i % 8 * c, i / 8 * c, c - 2, c - 2), 3, 3); }
             if (Live is { } p) d.DrawEllipse(null, new Pen((Brush)FindResource("Text"), 2), new(c * (4 + p.X * 3.5) - 1, c * (4 - p.Y * 3.5) - 1), 9, 9);
+            else if (Float is { } fp) d.DrawEllipse(null, new Pen((Brush)FindResource("Accent"), 1.5) { DashStyle = DashStyles.Dash }, new(c * (4 + fp.X * 3.5) - 1, c * (4 - fp.Y * 3.5) - 1), 10, 10);
         }
     }
 }

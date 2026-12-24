@@ -97,10 +97,12 @@ int main() {
         XrHandTrackerCreateInfoEXT hc{XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT}; hc.hand = XR_HAND_RIGHT_EXT; hc.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT; XrHandTrackerEXT R, L;
         CHECK(xrCreateHandTrackerEXT(s, &hc, &R) == XR_SUCCESS); hc.hand = XR_HAND_LEFT_EXT; CHECK(xrCreateHandTrackerEXT(s, &hc, &L) == XR_SUCCESS); hc.hand = static_cast<XrHandEXT>(7); XrHandTrackerEXT X; CHECK(xrCreateHandTrackerEXT(s, &hc, &X) == XR_ERROR_VALIDATION_FAILURE);
         XrHandJointLocationEXT j[26]; XrHandJointLocationsEXT o{XR_TYPE_HAND_JOINT_LOCATIONS_EXT}; o.jointCount = 26; o.jointLocations = j; XrHandJointsLocateInfoEXT lo{XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT}; lo.time = 1;
-        float curl[5] = {.2f, .9f, .4f, 0, 1}; memcpy(shm->right.curl, curl, sizeof curl); live(false, true);
+        float curl[5] = {.2f, .9f, .4f, 0, 1}; memcpy(shm->right.curl, curl, sizeof curl);
+        shm->right.reserved[1] = uint8_t(int8_t(24)); shm->right.reserved[2] = uint8_t(int8_t(-16)); // floating thumb (+0.6, -0.4)
+        live(false, true);
         CHECK(xrLocateHandJointsEXT(R, &lo, &o) == XR_SUCCESS && o.isActive);
         // Expected: the shared hand model rotated 90 degrees about Y, then moved to (1,2,3).
-        sword::Joint e[26]; sword::HandJoints(false, curl, 0, 0, e); float worst = 0;
+        sword::Joint e[26]; sword::HandJoints(false, curl, 0.6, -0.4, e); float worst = 0;
         for (int i = 0; i < 26; i++) { worst = std::fmax(worst, std::fabs(j[i].pose.position.x - (1 + e[i].p.z))); worst = std::fmax(worst, std::fabs(j[i].pose.position.y - (2 + e[i].p.y))); worst = std::fmax(worst, std::fabs(j[i].pose.position.z - (3 - e[i].p.x))); }
         CHECK(worst < 1e-5f && j[5].radius > 0 && j[5].radius < .03f);
         // The other hand has no controller: the runtime's own hand passes through, or it is inactive.

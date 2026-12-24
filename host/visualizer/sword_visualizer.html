@@ -211,6 +211,7 @@
       <span>Trackpad (Cirque 1CA037)</span>
       <span style="display:flex;gap:5px;">
         <button id="btnThumbHover" onclick="toggleThumbHover()" title="Enable or disable analog Cirque thumb hover sensing">Hover: ON</button>
+        <button id="btnPadGuard" onclick="togglePadGuard()" title="Enable or disable adaptive baseline, EMI stripe, and spike rejection">Guard: ON</button>
         <button id="btnTpStream" onclick="toggleTpStream()">Raw Z: OFF</button>
       </span>
     </h2>
@@ -523,6 +524,7 @@ for (let i = 0; i < 24; i++) {
 let tpStreamOn = false;
 let tpMatrixOn = false;
 let thumbHoverOn = true;
+let padGuardOn = true;
 let gpioWatchOn = false;
 let fpgaPollOn = false;
 let udpBridgeOn = false;
@@ -554,6 +556,11 @@ async function toggleThumbHover() {
   thumbHoverOn = !!res.enabled;
   updateToggleBtns();
 }
+async function togglePadGuard() {
+  const res = await post('/api/pad_noise_guard', { enabled: !padGuardOn });
+  padGuardOn = !!res.enabled;
+  updateToggleBtns();
+}
 async function toggleGpioWatch() {
   const res = await post('/api/gpio_watch', { enabled: !gpioWatchOn });
   gpioWatchOn = !!res.enabled;
@@ -579,6 +586,11 @@ function updateToggleBtns() {
   if (bH) {
     bH.textContent = `Hover: ${thumbHoverOn ? 'ON' : 'OFF'}`;
     bH.className = thumbHoverOn ? 'toggle-on' : '';
+  }
+  const bG = document.getElementById('btnPadGuard');
+  if (bG) {
+    bG.textContent = `Guard: ${padGuardOn ? 'ON' : 'OFF'}`;
+    bG.className = padGuardOn ? 'toggle-on' : '';
   }
   const b1 = document.getElementById('btnTpStream');
   b1.textContent = `Raw Z: ${tpStreamOn ? 'ON' : 'OFF'}`;
@@ -861,10 +873,11 @@ es.onmessage = (ev) => {
   drawZHist(s.tp_z_hist, isSram);
 
   // Sync toggle buttons
-  if (s.tp_stream !== tpStreamOn || s.tp_matrix_on !== tpMatrixOn || (!!s.thumb_hover) !== thumbHoverOn || s.gpio_watch !== gpioWatchOn || (!!s.fpga_poll) !== fpgaPollOn || (!!s.udp_bridge) !== udpBridgeOn || (!!s.osc_bridge) !== oscBridgeOn) {
+  if (s.tp_stream !== tpStreamOn || s.tp_matrix_on !== tpMatrixOn || (!!s.thumb_hover) !== thumbHoverOn || (s.pad_noise_guard !== undefined && (!!s.pad_noise_guard) !== padGuardOn) || s.gpio_watch !== gpioWatchOn || (!!s.fpga_poll) !== fpgaPollOn || (!!s.udp_bridge) !== udpBridgeOn || (!!s.osc_bridge) !== oscBridgeOn) {
     tpStreamOn = s.tp_stream;
     tpMatrixOn = !!s.tp_matrix_on;
     thumbHoverOn = !!s.thumb_hover;
+    if (s.pad_noise_guard !== undefined) padGuardOn = !!s.pad_noise_guard;
     gpioWatchOn = s.gpio_watch;
     fpgaPollOn = !!s.fpga_poll;
     udpBridgeOn = !!s.udp_bridge;

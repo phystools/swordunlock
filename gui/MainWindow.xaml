@@ -53,7 +53,8 @@
       <Border Grid.Row="1" Grid.ColumnSpan="3" Background="{StaticResource Panel}" Padding="18,8"><DockPanel>
         <TextBlock x:Name="Fps" DockPanel.Dock="Right" Foreground="{StaticResource Muted}" VerticalAlignment="Center" />
         <WrapPanel VerticalAlignment="Center">
-          <CheckBox x:Name="SetHover" Content="Thumb hover" ToolTip="Reads pictures of the trackpad. Turn this off if the controller restarts by itself; touch still works." Checked="Setting_Click" Unchecked="Setting_Click" />
+          <CheckBox x:Name="SetHover" Content="Thumb hover" ToolTip="Reads pictures of the trackpad for floating thumb height and XY tracking. Turn this off if the controller restarts by itself; touch still works." Checked="Setting_Click" Unchecked="Setting_Click" />
+          <CheckBox x:Name="SetPadNoiseGuard" Content="Pad noise guard" ToolTip="Adapts resting trackpad baseline and rejects electrical interference stripes and single-frame spikes." Checked="Setting_Click" Unchecked="Setting_Click" />
           <CheckBox x:Name="SetGuard" Content="Floating guard" Checked="Setting_Click" Unchecked="Setting_Click" ToolTip="Stops the lower fingers from shielding each other. Turn off only to compare." />
           <CheckBox x:Name="SetUdp" Content="UDP :9001" Checked="Setting_Click" Unchecked="Setting_Click" />
           <CheckBox x:Name="SetOsc" Content="OSC :9000" Checked="Setting_Click" Unchecked="Setting_Click" />

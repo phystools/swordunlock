@@ -6,7 +6,7 @@ Set-Location $PSScriptRoot
 function Invoke-Step([string]$Name, [scriptblock]$Body) { Write-Host "== $Name"; & $Body; if ($LASTEXITCODE) { throw "$Name failed ($LASTEXITCODE)" } }
 
 # Auto-build open-source firmware payloads on a fresh clone (generated *.bin/*.fw are excluded from git).
-$samOutputs = @('firmware\samg55\capscan.bin', 'firmware\samg55\hook.bin', 'firmware\samg55\rftap_hook.bin', 'firmware\samg55\rfpace_hook.bin')
+$samOutputs = @('firmware\samg55\capscan.bin', 'firmware\samg55\hook.bin', 'firmware\samg55\rftap_hook.bin', 'firmware\samg55\rfpace_hook.bin', 'firmware\samg55\bmvrc_hook.bin')
 $nrfOutputs = @('firmware\nrf52832\nrfscan.bin', 'firmware\nrf52832\nrf_hook.bin')
 if ($Test) {
     $samOutputs += 'firmware\samg55\watchmanv3_app_20181109_capscan.fw'

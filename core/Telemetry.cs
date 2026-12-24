@@ -27,7 +27,7 @@ sealed class HandWorker : IDisposable
     public bool Compact { get; private set; }
     public ResetCauseInfo? ResetCause { get; private set; }
     volatile bool _guardDirty = true; volatile ButtonState? _btn; ImuDecoder? _imu; long _imuAt, _capAt; volatile bool _btnOpen; byte _recenters;
-    ImuCal? _cal; short[] _grid = new short[64]; double? _hoverZ; ushort[] _raw = new ushort[16]; double _menu, _sys, _pull, _squeeze; (double X, double Y) _over; readonly ThumbTracker _thumb = new();
+    ImuCal? _cal; short[] _grid = new short[64]; double? _hoverZ; ushort[] _raw = new ushort[16]; double _menu, _sys, _pull, _squeeze; (double X, double Y) _over; readonly ThumbTracker _thumb = new(); readonly PadNoiseGuard _padGuard = new();
     BatteryInfo? _batt; bool _guardOk;
     readonly object _s = new();
 
@@ -63,7 +63,7 @@ sealed class HandWorker : IDisposable
             if (Hand == Hand.Unknown) throw new IOException("The controller does not say which hand it is.");
             var link = new CapLink(sh);
             Compact = link.DetectCompact();
-            long lastBatt = 0, rateAt = Clock.Us; int n = 0, miss = 0, since = 0, odd = 0, lastSeq = -1; var was = ThumbAt.Away;
+            long lastBatt = 0, rateAt = Clock.Us; int n = 0, miss = 0, since = 0, lastSeq = -1; var was = ThumbAt.Away;
             while (!ct.IsCancellationRequested)
             {
                 long now = Clock.Us;
@@ -78,13 +78,14 @@ sealed class HandWorker : IDisposable
                 }
                 bool hover = _e.Settings.Hover, calm = Calm, wantPad = hover && !calm;
                 // The last picture must not leave a hovering thumb behind once hover is switched off or paused.
-                if (!wantPad) lock (_s) { if (_hoverZ is not null) { _grid = new short[64]; _hoverZ = null; _over = default; } }
+                if (!wantPad) { _padGuard.Reset(); lock (_s) { if (_hoverZ is not null) { _grid = new short[64]; _hoverZ = null; _over = default; } } }
                 var f = link.ReadPoll(wantPad);
                 Compact = link.CompactSupported == true;
                 if (f is not null && f.Seq != lastSeq)
                 {
                     lastSeq = f.Seq; miss = 0; n++;
-                    double[] v = Fingers.Update(f.Raw); long t = Clock.Us;
+                    bool onPad = _btnOpen && _btn is { } pb && (pb.Mask & (ButtonState.PadTouch | ButtonState.PadClick)) != 0;
+                    double[] v = Fingers.Update(f.Raw, onPad); long t = Clock.Us;
                     lock (_s) { _raw = f.Raw; for (int i = 0; i < 4; i++) _f[i + 1].Push(v[i], t); _menu = v[4]; _sys = v[5]; _capAt = t; }
                     Status = "Live";
                 }
@@ -93,8 +94,12 @@ sealed class HandWorker : IDisposable
 
                 if (f?.Pad is { } compactGrid)
                 {
-                    if (wantPad && (!PadView.Interference(compactGrid) || ++odd > 2))
-                        lock (_s) { _grid = compactGrid; _hoverZ = FingerModel.HoverZ(compactGrid); var c = PadView.Center(compactGrid); _over = (c.X, c.Y); odd = 0; }
+                    if (wantPad)
+                    {
+                        bool touching = _btnOpen && _btn is { } cb && (cb.Mask & (ButtonState.PadTouch | ButtonState.PadClick)) != 0;
+                        var ps = _padGuard.Process(compactGrid, touching, _e.Settings.PadNoiseGuard);
+                        lock (_s) { _grid = ps.Grid; _hoverZ = ps.HoverZ; _over = ps.Center; }
+                    }
                 }
                 else if (!Compact)
                 {
@@ -105,7 +110,12 @@ sealed class HandWorker : IDisposable
                     int every = calm ? 0 : TelemetryEngine.MatrixEvery(_e.WantMatrix, hover, at); since++;
                     if (every > 0 && (since >= every || lifted) && (since = 0) == 0)
                     {
-                        if (sh.ReadCirque() is { } g && (!PadView.Interference(g) || ++odd > 2)) lock (_s) { _grid = g; _hoverZ = FingerModel.HoverZ(g); var c = PadView.Center(g); _over = (c.X, c.Y); odd = 0; }
+                        if (sh.ReadCirque() is { } g)
+                        {
+                            bool touching = _btnOpen && _btn is { } cb && (cb.Mask & (ButtonState.PadTouch | ButtonState.PadClick)) != 0;
+                            var ps = _padGuard.Process(g, touching, _e.Settings.PadNoiseGuard);
+                            lock (_s) { _grid = ps.Grid; _hoverZ = ps.HoverZ; _over = ps.Center; }
+                        }
                         // The firmware runs its shell above its own watchdog task, so it always gets a rest after this long command.
                         ct.WaitHandle.WaitOne(TelemetryEngine.PadRestMs);
                     }

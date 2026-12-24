@@ -53,13 +53,13 @@ python firmware/nrf52832/build_nrfscan.py
 
 ## 3. Build `capscan` (`ATSAMG55J19` Hardened `SPI3` Bridge &amp; Compact `audio g`/`audio f`/`audio p`)
 
-`firmware/samg55/build_capscan.py` locates `watchmanv3_app_20181109_v1541806442.fw` in your local SteamVR directory, compiles `capscan.c` (`-mcpu=cortex-m4 -mthumb -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Werror`), verifies **`len(fw) <= 139,000 B`** (keeping clear headroom below Watchman v3's **`139,264 B` (`0x22000`) `scratchpad` staging partition**), and packs a valid `0xC0DEA1DE` + IEEE `CRC32` `.fw` image exposing `audio rf`, `audio info` (`RSTC_SR` + cached DWT MHz), bounds-checked `audio peek` (`ERR_ADDR`), `usb_rx_realign()`, paced `<= 62 B` `usb_tx_paced()`, dynamic `rf_xfer_wait` (`first_poll = 14 ms`), and single-chunk `audio g` / `audio f` / `audio p` with `RF_QUIET_FLAG` and upper-SRAM `SHELL_SCRATCH` (`>= 464 B` verified live FreeRTOS `shell` stack headroom).
+`firmware/samg55/build_capscan.py` locates `watchmanv3_app_20181109_v1541806442.fw` in your local SteamVR directory, compiles `capscan.c` (`-mcpu=cortex-m4 -mthumb -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Werror`), verifies **`len(fw) <= 139,000 B`** (keeping clear headroom below Watchman v3's **`139,264 B` (`0x22000`) `scratchpad` staging partition**), and packs a valid `0xC0DEA1DE` + IEEE `CRC32` `.fw` image exposing `audio rf`, `audio info` (`RSTC_SR` + cached DWT MHz), bounds-checked `audio peek` (`ERR_ADDR`), `bm_vrc_post_guarded` (`0x00417D06` full-battery `--target=nrf52` guard), `usb_rx_realign()`, paced `<= 62 B` `usb_tx_paced()`, dynamic `rf_xfer_wait` (`first_poll = 14 ms`), and single-chunk `audio g` / `audio f` / `audio p` with `RF_QUIET_FLAG` and upper-SRAM `SHELL_SCRATCH` (`>= 464 B` verified live FreeRTOS `shell` stack headroom).
 
 ```powershell
 python firmware/samg55/build_capscan.py
 ```
 
-Verified sizes (`build_capscan.py`): `capscan.bin = 9,700 B`, uncompressed `raw = 199,780 B` (`<= 204,800 B`), compressed `.fw = 138,900 B` (`364 B` below the `139,264 B` `scratchpad` limit; bit-exact identical between Python `zlib` level 9 and .NET 8 `ZLibStream`).
+Verified sizes (`build_capscan.py`): `capscan.bin = 9,724 B`, uncompressed `raw = 199,804 B` (`<= 201,672 B`), compressed `.fw = 138,917 B` (`347 B` below the `139,264 B` `scratchpad` limit; bit-exact identical between Python `zlib` level 9 and .NET 8 `ZLibStream`).
 
 ---
 
@@ -74,7 +74,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1 -Test
 What `build.ps1 -Test` produces and verifies:
 1. **C++17 VR Drivers (`drivers/build.cmd`):** `driver_swordunlock.dll` (SteamVR OpenVR) and `swordunlock_openxr_layer.dll` (OpenXR `XR_EXT_hand_tracking` layer), verified by `native_test.exe` and `layer_test.exe`.
 2. **NativeAOT Tracking Service (`service/`):** `swordunlock_service.exe` tray daemon (`Local\SwordUnlockTelemetryV1` shared memory).
-3. **Core Test Suite (`tests/core/`):** `SwordUnlock.Tests.exe` (**154 automated tests** covering firmware patch bit-parity, safety invariants, CRC-8/SMBUS `audio g`/`audio f`/`audio p` test vectors, `SingleChunkGarbled` retry, `RSTC_SR`, persisted `pad_health.json` cooldown, reverse-order `N-1..0` simulated ATtiny flashing, and bootloader recovery).
+3. **Core Test Suite (`tests/core/`):** `SwordUnlock.Tests.exe` (**168 automated tests** covering firmware patch bit-parity, safety invariants, CRC-8/SMBUS `audio g`/`audio f`/`audio p` test vectors, `SingleChunkGarbled` retry, `RSTC_SR`, persisted `pad_health.json` cooldown, `PadNoiseGuard` baseline/EMI/spike filtering, floating thumb 4-quadrant & handoff tracking, `HandSkeleton` C#/C++ parity, reverse-order `N-1..0` simulated ATtiny flashing, and bootloader recovery).
 4. **Self-Contained Single-File Installer (`dist\SwordUnlockSetup.exe`):** `68.2 MB` win-x64 executable embedding the service, drivers, clean-room firmware payloads, and Valve's BSD-3-Clause hand mesh (`gui/Assets/hand.bin`, attributed in `THIRD_PARTY_NOTICES.txt`).
 
 :::warning[Never Commit or Upload `dist/models/`]

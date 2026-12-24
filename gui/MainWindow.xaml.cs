@@ -88,12 +88,12 @@ public partial class MainWindow : Window
     }
 
     bool _showing; int _edits;
-    void ShowSettings(AppSettings s) { _showing = true; SetHover.IsChecked = s.Hover; SetGuard.IsChecked = s.FloatingGuard; SetUdp.IsChecked = s.Udp; SetOsc.IsChecked = s.Osc; SetVrc.IsChecked = s.VrChat; Mirror.IsChecked = s.Passthrough; _showing = false; }
+    void ShowSettings(AppSettings s) { _showing = true; SetHover.IsChecked = s.Hover; SetPadNoiseGuard.IsChecked = s.PadNoiseGuard; SetGuard.IsChecked = s.FloatingGuard; SetUdp.IsChecked = s.Udp; SetOsc.IsChecked = s.Osc; SetVrc.IsChecked = s.VrChat; Mirror.IsChecked = s.Passthrough; _showing = false; }
     void Setting_Click(object s, RoutedEventArgs e)
     {
         if (_showing || !IsLoaded) return;
         _edits++;
-        var n = new AppSettings { Hover = SetHover.IsChecked == true, FloatingGuard = SetGuard.IsChecked == true, Udp = SetUdp.IsChecked == true, Osc = SetOsc.IsChecked == true, VrChat = SetVrc.IsChecked == true, Passthrough = Mirror.IsChecked == true };
+        var n = new AppSettings { Hover = SetHover.IsChecked == true, PadNoiseGuard = SetPadNoiseGuard.IsChecked == true, FloatingGuard = SetGuard.IsChecked == true, Udp = SetUdp.IsChecked == true, Osc = SetOsc.IsChecked == true, VrChat = SetVrc.IsChecked == true, Passthrough = Mirror.IsChecked == true };
         if (_link.Ask(new() { ["cmd"] = "settings", ["settings"] = n.ToJson() }) is null) n.Save();
     }
     void Details_Click(object s, RoutedEventArgs e) { if (LeftPanel is null || RightPanel is null) return; bool on = ShowDetails.IsChecked == true; LeftPanel.Details = RightPanel.Details = on; }

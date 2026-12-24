@@ -50,6 +50,21 @@ int main(int argc, char** argv) {
             sword::HandJoints(false, rest, a[0], a[1], m); auto up = m[5].p - j[5].p; CHECK(up.x * n.x + up.y * n.y + up.z * n.z > .018f);
             R.Compute(0, fist, a[0], a[1], rw); L.Compute(0, fist, a[0], a[1], lf); auto r = Tip(rw, 2, 5), l = Tip(lf, 2, 5); CHECK(std::fabs(r.x + l.x) < 1e-3 && std::fabs(r.y - l.y) < 1e-3 && std::fabs(r.z - l.z) < 1e-3);
         }
+        // Floating thumb height descends smoothly from 0.0 (away) -> 0.25 -> 0.55 -> 0.78 (near) -> 0.85 (touch) across all 4 quadrants without clipping.
+        const double quads[4][2] = {{-0.6, 0.6}, {0.6, 0.6}, {-0.6, -0.6}, {0.6, -0.6}};
+        const float heights[5] = {0.0f, 0.25f, 0.55f, 0.78f, 0.85f};
+        for (auto& qxy : quads) {
+            float prevH = 100.0f;
+            for (float hCurl : heights) {
+                float fc[5] = {hCurl, 0, 0, 0, 0};
+                sword::HandJoints(false, fc, qxy[0], qxy[1], j);
+                auto rel = j[5].p - pad;
+                float hMm = (rel.x * n.x + rel.y * n.y + rel.z * n.z - .009f) * 1000.f;
+                CHECK(hMm < prevH && hMm > -2.5f);
+                prevH = hMm;
+            }
+            CHECK(prevH < 2.0f);
+        }
         CHECK(thumb::Unpack(uint8_t(int8_t(-61))) == -1.525);
     }
 

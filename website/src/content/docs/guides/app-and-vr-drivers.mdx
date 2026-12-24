@@ -23,7 +23,7 @@ Building from source requires **Windows x64**, the **.NET 8 SDK**, **Visual Stud
 powershell -ExecutionPolicy Bypass -File build.ps1 -Test
 ```
 
-`build.ps1 -Test` automatically builds any missing clean-room firmware payloads (or pass `-RebuildFirmware` to force-rebuild them), compiles the C++17 OpenVR driver and OpenXR layer (`drivers/build.cmd`), publishes the NativeAOT tracking service (`service/`), runs all three automated test suites in parallel (`native_test.exe`, `layer_test.exe`, and `SwordUnlock.Tests.exe` — **154** core tests), and publishes the single-file installer to `dist\SwordUnlockSetup.exe` (`68.2 MB`).
+`build.ps1 -Test` automatically builds any missing clean-room firmware payloads (or pass `-RebuildFirmware` to force-rebuild them), compiles the C++17 OpenVR driver and OpenXR layer (`drivers/build.cmd`), publishes the NativeAOT tracking service (`service/`), runs all three automated test suites in parallel (`native_test.exe`, `layer_test.exe`, and `SwordUnlock.Tests.exe` — **174** core tests), and publishes the single-file installer to `dist\SwordUnlockSetup.exe` (`68.2 MB`).
 
 ### Command-Line Arguments
 
@@ -62,7 +62,13 @@ The **Unlock** wizard guides Left, Right, or sequential Both-hands setup: batter
 
 ### Native 60 FPS Dual-Hand 3D Live Viewer
 
-The **Live view** renders translucent hands and controllers natively at 60 FPS in WPF alongside live 16-channel `ATtiny1617` bars, the 90&deg; CW rotated `8 × 8` Cirque `1CA037` thumbpad heatmap, battery/scan-rate telemetry, floating-guard and thumb-hover toggles, and optional `UDP :9001`, `OSC :9000`, and `VRChat` broadcast switches.
+The **Live view** renders translucent hands and controllers natively at 60 FPS in WPF alongside live 16-channel `ATtiny1617` bars, the 90&deg; CW rotated `8 × 8` Cirque `1CA037` thumbpad heatmap (with a dashed floating-thumb indicator ring when hovering and solid touch ring on contact), battery/scan-rate telemetry, **Thumb hover**, **Pad noise guard**, and **Floating guard** toggles, and optional `UDP :9001`, `OSC :9000`, and `VRChat` broadcast switches.
+
+#### Trackpad Noise Guard &amp; Floating Thumb Support
+
+- **Trackpad Noise Guard (`PadNoiseGuard`, enabled by default):** Adapts a per-cell resting baseline while idle (eliminating static negative/positive DC cell offsets and slow thermal drift), strictly rejects all three Cirque EMI signatures — negative-stripe bursts (`down > 250 && down > up * 0.65`), alternating-row/column stripes, and diffuse common-mode floor shifts — without ever force-accepting consecutive interference frames (holding briefly then decaying cleanly), and applies 2-frame onset confirmation + median-of-3 hover Z + enter/exit hysteresis so single-frame spikes never twitch the thumb or flicker the 8&times;8 heatmap. Toggleable via **"Pad noise guard"** in the Live view (`AppSettings.PadNoiseGuard`).
+- **Floating Thumb Support:** Eliminates the legacy dead-zone gap (`FingerModel.HoverFloor = ThumbTracker.NearPad = 45`) so even a lightly floating thumb (`5–20 mm` above the pad without `MI_02` touch) smoothly tracks its `(X, Y)` centroid across all 4 quadrants with confidence-weighted EMA smoothing (smoother at light high-hover, crisper near contact) and continuous C1 analog height interpolation (`0.0` lifted away &rarr; `0.01..0.78` floating above pad/Menu/System &rarr; `0.85` surface contact &rarr; `1.0` pressed). Delivered end-to-end across the 3D Live Viewer, SteamVR 31-bone OpenVR skeleton, and OpenXR 26-joint hand tracker while keeping **Thumb hover: OFF** strictly touch-only.
+- **Index-Style Menu &amp; System Button Noise Guard (`CapButtonGuard`, `core/CapButtonGuard.cs`):** Modeled on how the Valve Index / Knuckles CapSense buttons reject noise, every Menu (`CH4`) and System (`CH7`) frame passes through (1) grip-crosstalk cancellation (learned from the recorded open-hand vs full-grip poses, or a built-in `0.012 × grip` System leak capped at `10` counts), (2) median-of-3 filtering, (3) a slow adaptive idle baseline that is frozen while a thumb approaches, hovers, touches, or sits on the trackpad, with a live idle-noise floor gating the dead zone at `max(dead, 3.2 × idle_rms)`, (4) Schmitt-trigger hover/contact hysteresis with 2-frame onset confirmation, and (5) mutual exclusion with `MI_02` `PadTouch`/`PadClick`. In unit tests a `4.44` RMS 50/60 Hz System hum gives `0 / 3,000` false hovers (versus `108 / 3,000` with the plain range), a hard grip (`+650` grip, `+9` System leak) gives `0` false System/Menu, and a thumb parked on the contact boundary no longer chatters. The `CAP1617v1` firmware now also keeps unused `PA3` (`CH0`) and `PB2` (`CH15`) driven LOW as a grounded EMI shield even with `cfg_guard = 1`.
 
 <Tabs>
   <TabItem label="Real Left Controller">
@@ -161,25 +167,26 @@ Modern OpenXR applications query **`XR_EXT_hand_tracking`** directly rather than
 
 ## 5. Verified vs. Pending Test Matrix
 
-The matrix below strictly reflects live hardware and automated test evidence collected on an unlocked **Left (`SWORD_MB_L`)** controller (both Left and Right were previously unlocked and verified with the pure-USB scripts) plus `build.ps1 -Test` (**154 C# tests + C++ OpenVR &amp; OpenXR suites passing**). Untested items are explicitly labelled **Not run**.
+The matrix below strictly reflects live hardware and automated test evidence collected on both unlocked **Left (`SWORD_MB_L`)** and **Right (`SWORD_MB_R_DVT2`)** controllers plus `build.ps1 -Test` (**174 C# tests + C++ OpenVR &amp; OpenXR suites passing**). Untested items are explicitly labelled **Not run**.
 
 | Check | Left (`SWORD_MB_L`) | Right (`SWORD_MB_R_DVT2`) | Evidence / Notes |
 |---|---|---|---|
-| Detect, read, plan (`--dry-run`) | **Pass** | Not run (not attached) | Real controller (`live.exe inspect` + `SwordUnlockSetup.exe --dry-run`) |
-| Refuses opposite hand | **Pass** | Simulated only | Real calibration / test data |
-| `4208 mV` guard, `trigger: false`, no `--target=bootloader` | **Pass** | **Pass** | Automated tests + live readback from Left |
-| Config backup via `lighthouse_console` or USB | **Pass** | Not run | Real controller |
-| Patched firmware image bit-parity (`capscan` / `nrfscan`) | **Pass** | Same images | Main (`138,900 B`) &amp; radio outputs match hardware-verified builds (`154/154` tests) |
+| Detect, read, plan (`--dry-run`) | **Pass** | **Pass** | Real controllers (`SwordUnlockSetup.exe --dry-run` `rc=0`, `unlocked: True` on both Left &amp; Right) |
+| Refuses opposite hand | **Pass** | **Pass** | Automated tests + live hand-lock refusal (`rc=2 [HAND LOCK]`) |
+| `4208 mV` guard, `trigger: false`, no `--target=bootloader` | **Pass** | **Pass** | Automated tests + live readback from both Left &amp; Right |
+| Config backup via `lighthouse_console` or USB | **Pass** | **Pass** | Real controllers |
+| Patched firmware image bit-parity (`capscan` / `nrfscan`) | **Pass** | Same images | Main (`138,917 B`, incl. `bm_vrc_post_guarded`) &amp; radio outputs match hardware-verified builds (`174/174` tests) |
+| Full-battery (`>= 95%`) `--target=nrf52` (`bm_vrc_post_guarded`) | **Pass** (`2/2`) | Same `capscan.fw` | First-try PASS at 95–96% battery (`charge term`, `19–20 s`) — eliminates Valve `vrc_queue` overflow assert |
 | **Unlocking a stock controller via GUI** | **Not run** | **Not run** | Previously unlocked via pure-USB scripts; GUI stock-unit run pending |
 | **Factory rollback via GUI** | **Not run** | **Not run** | Would write firmware; simulated only |
 | Bootloader recovery (`-Rw3` / `-Bw3 0x81020006`) | **Pass** (manual `-Rw3`) | Not run | Manual `-Rw3` verified live; GUI Recover button (tries `-Rw3` first, `-Bw3` only after 8 s back in bootloader) simulated across 5 scenarios |
-| `ATtiny1617` flashing inside GUI engine | Simulated | Simulated | Reverse-order page writes (`N-1..0`, writing Page 0 `@ 0x0800` last), injected bit-error repair, resume, `>= 32 ms` pacing, bootloader untouched (`<= 0x3800` dynamic check supports 37-page image) |
-| Native 60 FPS 3D live view | **Pass** (real hand) | Demo data | 60 FPS with both hands across three runs on 60 Hz display |
-| Real finger curls + Menu / System touch | **Pass** | Not run | Held in hand; pressed trigger now closes index finger cleanly |
-| Thumb on Menu / System / pad + hover over all three | Sensor values only | Not run | Model poses checked within 2 mm (viewer) / 4 mm (OpenXR); **real-hand walkthrough of new thumb poses pending** |
-| Pad interference filter | **Pass** | Not run | `287` recorded frames: `61` false hovers before &rarr; `1` after |
+| `ATtiny1617` 37-page `CAP1617v1` flash + AFTER CH4/CH7 RMS | **Pass** | **Pass** | 37/37 pages (`2,368 B`) 64/64 verified live on both hands (`cfg_guard=1` active out of reset; see Section 6) |
+| Native 60 FPS 3D live view | **Pass** (real hand) | **Pass** (live verified) | 60 FPS with both hands across three runs on 60 Hz display; user-verified Step 3 GUI run |
+| Real finger curls + Menu / System touch | **Pass** | **Pass** | Held in hand; pressed trigger closes index finger cleanly |
+| Index-style Menu / System `CapButtonGuard` (untouched) | Unit verified | **Pass** (`0/100`) | Live 100 untouched Right `audio f` frames through `SwordUnlock.Core` (raw `CH7` RMS `3.02`, ptp `15`; guard `idle_rms 3.59`, dead `11.6`): `0/100` false System, `0/100` false Menu, `0/100` phantom thumb; real thumb hover/touch on the live controller not yet re-run |
+| Floating thumb (pad / Menu / System) + `PadNoiseGuard` | Unit + parity verified | **Pass** (`0/50` phantoms) | Live 50 untouched Right `audio f` frames: `0/50` phantom hovers (`thumb=0.000`); C# + C++ OpenVR/OpenXR floating tests pass |
 | Guided finger calibration on a real hand | **Pass** (6 poses) | Not run | All four fingers got per-hand fit; **added Menu &amp; System thumb poses not yet run live** |
-| Hardened `capscan` 30 + 30 min soak (SteamVR closed &amp; open) | **Pass** (`90.25 min`) | Not run | **`124,488 / 124,492`** valid (`99.9968%`, `0.0321 bad / 1,000`), **`0`** RX garbles, **`0`** tears, **`0`** restarts, `>= 464 B` stack headroom (see Section 6) |
+| Hardened `capscan` live soak (`audio p` / `audio f` / `audio g`) | **Pass** (`90.25 min` + `90 s`) | **Pass** (`45 s`) | `90.25 min` soak (`99.9968%`, `0` RX garbles, `0` restarts) + live dual-hand `audio f` (`~29.7–29.8 Hz`) &amp; `audio g` (`~31.2 Hz`, `0` garbles/CRC fails/restarts) |
 | SteamVR roles, 31 bones, curls, battery | **Pass** | **Pass** | Real SteamVR, null headset, simulated finger data |
 | SteamVR + `swordunlock_service.exe` coexistence | **Pass** | Not run | Finger scans + `~950` IMU reports/s continued while SteamVR held the controller |
 | Tracked hand without base stations | **Pass** (real hand) | Simulated | Real SteamVR + controller: valid pose, turning/pointing &amp; hold-System recenter worked; 30 s rest drift `43.8° -> 0.005°` |
@@ -195,10 +202,11 @@ The matrix below strictly reflects live hardware and automated test evidence col
 
 ## 6. Live Stability Soak &amp; Signal Metrics
 
-The final **`capscan`** firmware (`capscan.bin = 9,700 B`, `.fw = 138,900 B`, `364 B` below Watchman's `139,264 B` scratchpad ceiling) resolves both root causes of Watchman v3's `0x76` USB debug corruption on live silicon:
+The final **`capscan`** firmware (`capscan.bin = 9,724 B`, `.fw = 138,917 B`, `347 B` below Watchman's `139,264 B` scratchpad ceiling) resolves three root causes of Watchman v3 USB and flashing failures on live silicon:
 
 1. **`usb_rx_realign()` (RX ring fix):** Valve's EP5 OUT callback (`0x41af30`) writes linearly into a 256-byte RX ring without wrapping at byte 256, causing an exact `1/32` (`3.125%`) stale-2-byte echo garble on unaligned 8-byte commands. Atomically resetting `rx_head = rx_tail = 0` under `cpsid i` when `rx_count == 0` dropped RX garbles to **`0 / 124,492` (`0.0000%`)**.
 2. **`usb_tx_paced()` (TX chunk pacing):** Formats complete `G` (`74 B`, 2 pkts), `F` (`203 B`, 4 pkts), and `P` (`135 B`, 3 pkts) lines in upper SRAM (`SHELL_SCRATCH` `0x2001FC80..0x2001FF87`) and transmits `<= 62 B` chunks via `io_write(4, ...)` waiting on `usb_hid_tx_ready() && HID_TX_STAGED == 0` with `wdt_pet(); osDelay(1)`, eliminating `cli_putc` 62-byte HID TX timeouts even under active SteamVR USB load while leaving **`>= 464 B`** free on the `1,536 B` FreeRTOS `shell` stack.
+3. **`bm_vrc_post_guarded()` (Full-Battery `--target=nrf52` Fix):** On controllers with a near-full (`>= 95%`, `charge term`) Sony NP-BX1 battery, Valve's battery monitor (`0x417D06 -> 0x438B12`) posts `~11.5 Hz` `BM: charger termination hit` (`msg_type = 0x8`) events to the 40-slot `vrc_queue` while `vrc` is busy streaming radio chunks (`rf_chunk_paced`), overflowing `40/40` slots in `~3.5 s` and triggering an `assert` -> `3.0 s` WDT reboot. Hooking `0x00417D06` with a 24-byte stateless tail-call (`bm_vrc_post_guarded`, dropping redundant `msg_type = 0x8` when `vrc_queue.uxMessagesWaiting >= 8`) preserves LWU polling and the `4208 mV` charger guard, verified **2/2 first-try PASS** at `95–96%` battery (`19–20 s`).
 
 ### Extended 30 + 30 min Live Stability Soak (Verified on Attached `SWORD_MB_L`)
 
@@ -213,19 +221,18 @@ All three back-to-back 30-minute runs polled single-chunk **`audio p`** (`135 B`
 
 *(Pre-RX/TX-fix Phase 1 reference on `SWORD_MB_L`: `audio f` `1,926 / 2,106` @ `15.41 Hz` `p50 46.23 ms`; `audio g` `1,177 / 1,262` @ `18.11 Hz` `p50 30.96 ms`, `0` restarts over `190.36 s`.)*
 
-### `ATtiny1617` 4&times; CH4/CH7 Oversampling Baseline &amp; Bench Status
+### Dual-Hand Live `CAP1617v1` AFTER CH4/CH7 RMS &amp; ~30–31 Hz `audio f` / `audio g` Results
 
-The 37-page (`2,368 B`) `ATtiny1617` `CAP1617v1` image (4&times; interleaved oversampling on CH4 Menu / PA7 and CH7 System / PB1 at exact 1.0&times; `uint16_t` scale, default `cfg_guard = 1`, `PB2` idle buffer disable) is built, unit-verified, and bundled in `SwordUnlockSetup.exe`. Live resting baseline on `SWORD_MB_L` (100 frames, `guard = 1`):
+The 37-page (`2,368 B`) `ATtiny1617` `CAP1617v1` image (4&times; interleaved oversampling on CH4 Menu / `PA7` and CH7 System / `PB1` at exact 1.0&times; `uint16_t` scale, default `cfg_guard = 1` confirmed active out of reset without sending `'C'`) and `#53` `capscan.fw` (`138,917 B`) are flashed and live-verified on **both Left (`SWORD_MB_L`) and Right (`SWORD_MB_R_DVT2`)** controllers (100 untouched resting `audio g` frames each, plus continuous `audio f` and `audio g` soaks with `0` RX garbles, `0` TX CRC fails, `0` `F ERR`/`G ERR`, `0` restarts, and `32/32` stack canary words untouched):
 
-| Channel / Metric | Live BEFORE Baseline (100 Resting Frames) | AFTER Measurement |
-|---|---|---|
-| **`CH4` (Menu / `PA7`)** | `mean = 12,069.35`, `RMS = 2.03` (`ptp = 13`; as-is `RMS = 1.62`, `ptp = 10`) | *Pending 2 s physical NP-BX1 battery pop &amp; resume on bench unit* |
-| **`CH7` (System / `PB1`)** | `mean = 12,889.62`, `RMS = 1.97` (`ptp = 12`; as-is `RMS = 1.94`, `ptp = 10`) | *Pending 2 s physical NP-BX1 battery pop &amp; resume on bench unit* |
-| **Scan Latency (`audio g` / `audio f`)** | `p50 = 31.45 ms` / `p50 = 45.61 ms` (`rf_fail = 0`) | *`capscan` `first_poll = 14 ms` ready for `~13.3 ms` scan* |
-
-:::note[Why AFTER Measurement Awaits Physical Bench Access]
-During an earlier flash attempt under pre-RX-fix firmware (prior to `usb_rx_realign()` and reverse-order `N-1..0` + echo-verified flashing), the old forward-order flasher had already written Pages 1–15 (starting at `0x0800`), so a USB RX garble at Page 16/37 exited `STK500v1` into the half-flashed app before Pages 16–37 completed. Because `ATtiny1617` shares the always-on `3.3 V` rail with `BOOTEND = 8` protecting the factory bootloader (`0x0000..0x07FF`), finishing Pages 16–37 and capturing the AFTER RMS numbers requires a 2-second physical Sony NP-BX1 battery pop on the bench controller. Both `core/CapLink.cs` and `host/swordunlock/flash_capsense.py` now program pages in **reverse order (`N-1` down to `0`, writing Page 0 `@ 0x0800` LAST)** with full per-chunk echo verification so an interrupted flash can never strand a half-written entry point again.
-:::
+| Hand &amp; Metric | Live BEFORE (100 Resting Frames) | Live AFTER (100 Resting Frames, Out-of-Reset `cfg_guard = 1`) | Improvement / Live Soak |
+|---|---|---|---|
+| **Left `CH4` (Menu / `PA7`)** | `mean = 12,069.35`, `RMS = 2.027` (`ptp = 13`) | **`mean = 12,075.22`**, **`RMS = 0.923`** (`ptp = 4`) | **`2.20×` RMS drop (`-69%` ptp)** |
+| **Left `CH7` (System / `PB1`)** | `mean = 12,889.62`, `RMS = 1.974` (`ptp = 12`) | **`mean = 12,898.20`**, **`RMS = 1.637`** (`ptp = 8`) | **`1.21×` RMS drop (`-33%` ptp)** |
+| **Left `audio f` (60 s) / `audio g` (30 s)** | `15.41 Hz` / `18.11 Hz` (pre-fix) | **`29.81 Hz`** (`p50 32.9 ms`) / **`31.17 Hz`** (`p50 31.9 ms`) | `1,789/1,792` &amp; `936/939`, **`0` garbles / `0` restarts** |
+| **Right `CH4` (Menu / `PA7`)** | `mean = 12,447.91`, `RMS = 3.124` (`ptp = 20`) | **`mean = 12,436.90`**, **`RMS = 0.700`** (`ptp = 3`) | **`4.46×` RMS drop (`-85%` ptp)** |
+| **Right `CH7` (System / `PB1`)** | `mean = 12,775.97`, `RMS = 2.621` (`ptp = 22`) | **`mean = 12,766.70`**, `RMS = 4.385` (`ptp = 23`)* | *Coupled to floating adjacent `PB2`/`CH15` under `cfg_guard = 1`; fixed on the host by `CapButtonGuard` and in source by grounding `PB2`/`PA3` (not yet reflashed)* |
+| **Right `audio f` (30 s) / `audio g` (15 s)** | — | **`29.71 Hz`** (`p50 32.8 ms`) / **`31.16 Hz`** (`p50 31.9 ms`) | `892/898` &amp; `468/470`, **`0` garbles / `0` restarts** |
 
 ---
 

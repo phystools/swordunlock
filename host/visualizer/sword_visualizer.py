@@ -201,11 +201,326 @@ def rotate_cirque_cw(raw_grid: list[int]) -> list[int]:
     return grid
 
 
-def is_cirque_interference(grid: list[int]) -> bool:
-    """Detect occasional striped negative-dominant Cirque interference frames."""
-    up = sum(v for v in grid if v > 35)
-    down = sum(-v for v in grid if v < -35)
-    return down > 300 and down > up * 0.8
+def _smooth3x3_norm(grid: list[float]) -> list[float]:
+    """3x3 box average normalized by actual neighborhood count (4 corner / 6 edge / 9 interior)."""
+    out = [0.0] * 64
+    for r in range(8):
+        r0 = max(0, r - 1)
+        r1 = min(7, r + 1)
+        for c in range(8):
+            c0 = max(0, c - 1)
+            c1 = min(7, c + 1)
+            s = 0.0
+            n = 0
+            for i in range(r0, r1 + 1):
+                row = i * 8
+                for j in range(c0, c1 + 1):
+                    s += grid[row + j]
+                    n += 1
+            out[r * 8 + c] = s / n
+    return out
+
+
+def _is_negative_stripe(grid: list[float]) -> bool:
+    up = sum(v for v in grid if v > 35.0)
+    down = sum(-v for v in grid if v < -35.0)
+    return down > 250.0 and down > up * 0.65
+
+
+def _is_alternating_stripe(grid: list[float]) -> bool:
+    def sign_flips(means: list[float], thr: float) -> int:
+        flips = 0
+        prev = means[1] - means[0]
+        for i in range(1, 7):
+            cur = means[i + 1] - means[i]
+            if abs(prev) >= thr and abs(cur) >= thr and prev * cur < 0.0:
+                flips += 1
+            prev = cur
+        return flips
+
+    rf = [sum(grid[r * 8 + c] for c in range(8)) / 8.0 for r in range(8)]
+    rl = [sum(grid[r * 8 + c] for c in range(4)) / 4.0 for r in range(8)]
+    rr = [sum(grid[r * 8 + c] for c in range(4, 8)) / 4.0 for r in range(8)]
+    cf = [sum(grid[r * 8 + c] for r in range(8)) / 8.0 for c in range(8)]
+    return (
+        sign_flips(rf, 22.0) >= 2
+        or sign_flips(rl, 35.0) >= 2
+        or sign_flips(rr, 35.0) >= 2
+        or sign_flips(cf, 25.0) >= 2
+    )
+
+
+def _is_diffuse_shift(grid: list[float], sm: list[float]) -> bool:
+    pos = sum(1 for v in grid if v > 20.0)
+    if pos < 40:
+        return False
+    s = sorted(grid)
+    med = 0.5 * (s[31] + s[32])
+    peak = max(sm)
+    return med >= 25.0 and (peak - med) < max(35.0, med * 0.75)
+
+
+def is_cirque_interference(grid: list[int] | list[float]) -> bool:
+    """Detect negative-stripe, alternating-row stripe, or diffuse common-mode Cirque EMI frames."""
+    if len(grid) != 64:
+        return False
+    g = [float(v) for v in grid]
+    if _is_negative_stripe(g) or _is_alternating_stripe(g):
+        return True
+    return _is_diffuse_shift(g, _smooth3x3_norm(g))
+
+
+class PadNoiseGuard:
+    """Stateful Cirque 8x8 trackpad noise guard mirroring core/Thumb.cs PadNoiseGuard."""
+
+    CELL_FLOOR = 18.0
+    ENTER_PEAK = 24.0
+    EXIT_PEAK = 16.0
+    ENTER_Z = 45.0
+    EXIT_Z = 25.0
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._base: list[float] = [0.0] * 64
+        self._has_base = False
+        self._base_frames = 0
+        self._clean: list[int] = [0] * 64
+        self._z = 0.0
+        self._cx = 0.0
+        self._cy = 0.0
+        self._active = False
+        self._was_enabled = True
+        self._onset = 0
+        self._bad_run = 0
+        self._z_hist = [0.0, 0.0, 0.0]
+        self._z_idx = 0
+        self.rejected_frames = 0
+
+    def _adapt_baseline(self, raw: list[int], touching: bool) -> None:
+        if touching:
+            return
+        if not self._has_base:
+            return  # the first baseline is only taken by the cold-start check in process()
+        self._base_frames += 1
+        alpha = 0.25 if self._base_frames <= 6 else 0.04
+        for i in range(64):
+            self._base[i] += (raw[i] - self._base[i]) * alpha
+
+    def process(self, raw: list[int], touching: bool = False, enabled: bool = True) -> tuple[list[int], float, tuple[float, float], bool]:
+        if len(raw) != 64:
+            return [0] * 64, 0.0, (0.0, 0.0), False
+
+        if not enabled:
+            self._was_enabled = False
+            s = sx = sy = 0.0
+            for r in range(8):
+                for c in range(8):
+                    v = 0.0
+                    for i in range(max(0, r - 1), min(7, r + 1) + 1):
+                        for j in range(max(0, c - 1), min(7, c + 1) + 1):
+                            v += raw[i * 8 + j]
+                    v /= 9.0
+                    if v > 30.0:
+                        s += v
+                        sx += v * (c - 3.5) / 3.5
+                        sy += v * (3.5 - r) / 3.5
+            self._clean = list(raw)
+            self._z = s
+            self._cx, self._cy = (sx / s, sy / s) if s > 0 else (0.0, 0.0)
+            self._active = s > self.ENTER_Z
+            return self._clean, self._z, (self._cx, self._cy), False
+
+        if not self._was_enabled:
+            self._was_enabled = True
+            self._active = False
+            self._onset = self._bad_run = 0
+            self._z = self._cx = self._cy = 0.0
+            self._clean = [0] * 64
+
+        raw_d = [float(v) for v in raw]
+        raw_sm = _smooth3x3_norm(raw_d)
+        if not self._has_base:
+            raw_up = sum(v for v in raw_d if v > 35.0)
+            raw_dn = sum(-v for v in raw_d if v < -35.0)
+            bad_init = (
+                touching
+                or _is_alternating_stripe(raw_d)
+                or _is_diffuse_shift(raw_d, raw_sm)
+                or max(raw_sm) >= 35.0
+                or raw_dn > 1400.0
+                or (raw_dn > 250.0 and raw_up > 35.0 and raw_dn > raw_up * 0.65)
+            )
+            if not bad_init:
+                self._base = list(raw_d)
+                self._has_base = True
+                self._base_frames = 1
+
+        delta = [raw_d[i] - self._base[i] for i in range(64)]
+        sm = _smooth3x3_norm(delta)
+        if (
+            _is_negative_stripe(delta)
+            or _is_alternating_stripe(delta)
+            or _is_alternating_stripe(raw_d)
+            or _is_diffuse_shift(delta, sm)
+        ):
+            self.rejected_frames += 1
+            self._bad_run += 1
+            if not self._active:
+                self._onset = 0
+                self._z = self._cx = self._cy = 0.0
+                self._clean = [0] * 64
+            elif self._bad_run > 2:
+                self._z *= 0.72
+                self._clean = [int(round(v * 0.72)) for v in self._clean]
+                if self._z < self.EXIT_Z:
+                    self._active = False
+                    self._onset = 0
+                    self._z = self._cx = self._cy = 0.0
+                    self._clean = [0] * 64
+            return self._clean, self._z, (self._cx, self._cy), True
+
+        self._bad_run = 0
+        peak = max(sm)
+        z_raw = sx = sy = 0.0
+        for r in range(8):
+            for c in range(8):
+                e = sm[r * 8 + c] - self.CELL_FLOOR
+                if e > 0.0:
+                    z_raw += e
+                    sx += e * (c - 3.5) / 3.5
+                    sy += e * (3.5 - r) / 3.5
+        cx, cy = (sx / z_raw, sy / z_raw) if z_raw > 0.0 else (0.0, 0.0)
+        # Without a resting baseline (cold start onto diffuse offsets / EMI) raw counts are not a thumb: only a real touch counts.
+        has_blob = touching or (self._has_base and peak >= self.ENTER_PEAK and z_raw >= self.ENTER_Z)
+        keep_blob = touching or (self._has_base and peak >= self.EXIT_PEAK and z_raw >= self.EXIT_Z)
+
+        if not self._active:
+            if has_blob:
+                self._onset += 1
+                if touching or self._onset >= 2:
+                    self._active = True
+                    self._z_hist = [z_raw, z_raw, z_raw]
+                    self._z_idx = 0
+                    self._z = z_raw
+                    self._cx, self._cy = cx, cy
+                    self._clean = [max(0, int(round(v))) for v in delta]
+                else:
+                    self._z = self._cx = self._cy = 0.0
+                    self._clean = [0] * 64
+            else:
+                self._onset = 0
+                self._adapt_baseline(raw, touching)
+                self._z = self._cx = self._cy = 0.0
+                self._clean = [0] * 64
+        elif keep_blob:
+            self._z_hist[self._z_idx] = z_raw
+            self._z_idx = (self._z_idx + 1) % 3
+            self._z = sorted(self._z_hist)[1]
+            self._cx, self._cy = cx, cy
+            self._clean = [max(0, int(round(v))) for v in delta]
+        else:
+            self._active = False
+            self._onset = 0
+            self._z = self._cx = self._cy = 0.0
+            self._clean = [0] * 64
+            self._adapt_baseline(raw, touching)
+
+        return self._clean, self._z, (self._cx, self._cy), False
+
+
+class CapButtonGuard:
+    """Index-style Menu (CH4) / System (CH7) cap button noise guard mirroring core/CapButtonGuard.cs:
+    grip-leak cancellation, median-of-3, slow adaptive idle baseline + max(dead, 3.2 * idle_rms) noise floor,
+    Schmitt hover/contact hysteresis with 2-frame onset, and trackpad (PadTouch/PadClick) mutual exclusion.
+    Returns 0 idle, HINT..CONTACT hovering, CONTACT..1 touching.
+    """
+
+    HINT = 0.1
+    CONTACT = 0.35
+    NOISE_GAIN = 3.2
+    _MAX_NOISE_DEAD = 22.0
+    _INIT_RMS = 4.0
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._hist: list[float] = []
+        self._frames = 0
+        self._hint_run = 0
+        self._contact_run = 0
+        self._drift = 0.0
+        self._var = self._INIT_RMS * self._INIT_RMS
+        self.state = "idle"
+        self.dead_zone = 0.0
+        self.quiet = True
+
+    @property
+    def idle_rms(self) -> float:
+        return math.sqrt(self._var)
+
+    def step(self, delta: float, leak: float, dead: float, span: float, pad_active: bool) -> float:
+        self._hist = (self._hist + [float(delta)])[-3:]
+        h = self._hist
+        med = sorted(h)[1] if len(h) == 3 else (min(h) if len(h) == 2 else h[0])
+        sig = med - max(0.0, leak)
+        x = sig - self._drift
+        rms = math.sqrt(self._var)
+        dead_eff = min(max(self.NOISE_GAIN * rms, dead), max(dead, self._MAX_NOISE_DEAD))
+        rng = max(dead + span - dead_eff, 6.0)
+        hint_at = dead_eff + self.HINT * rng
+        contact_at = dead_eff + self.CONTACT * rng
+        hyst = max(3.0, 1.5 * rms)
+        self.dead_zone = dead_eff
+        if pad_active:
+            self.state = "idle"
+            self._hint_run = self._contact_run = 0
+            self.quiet = False
+            return 0.0
+        if self.state == "idle":
+            self._hint_run = self._hint_run + 1 if x >= hint_at else 0
+            if self._hint_run >= 2:
+                self.state = "hover"
+        elif self.state == "hover":
+            if x < hint_at - hyst:
+                self.state = "idle"
+        elif x < contact_at - hyst:
+            self.state = "idle" if x < hint_at - hyst else "hover"
+        if self.state == "contact":
+            self._contact_run = 0
+        else:
+            self._contact_run = self._contact_run + 1 if x >= contact_at else 0
+            if self.state == "hover" and self._contact_run >= 2:
+                self.state = "contact"
+        if self.state != "idle":
+            self._hint_run = 0
+        gate = max(3.5 * rms, 0.5 * dead_eff)
+        self.quiet = self.state == "idle" and self._hint_run == 0 and x < gate
+        if self.quiet:
+            self._frames += 1
+            warm = self._frames <= 20
+            e = sig - self._drift
+            self._drift += e * (0.1 if warm else (0.03 if e < 0 else 0.01))
+            lim = 2.5 * rms + 0.5  # raw (unfiltered) idle noise, winsorized
+            r = max(-lim, min(lim, float(delta) - max(0.0, leak) - self._drift))
+            self._var += (r * r - self._var) * (0.15 if warm else 0.03)
+        elif self.state != "contact":
+            self._drift += (sig - self._drift) * 0.001
+        u = max(0.0, min(1.0, (x - dead_eff) / rng))
+        if self.state == "contact":
+            return max(u, self.CONTACT)
+        if self.state == "hover":
+            return max(self.HINT, min(u, self.CONTACT - 1e-3))
+        return 0.0
+
+
+# Menu / System ranges (dead, span) matching core FingerCal.Dead / DefaultSpan, and built-in grip leak per CH6 count (cap)
+CAP_MENU_RANGE = (8.0, 30.0)
+CAP_SYS_RANGE = (10.0, 22.0)
+CAP_MENU_LEAK = (0.004, 4.0)
+CAP_SYS_LEAK = (0.012, 10.0)
 
 
 def parse_rstc_sr(text: str) -> tuple[int, int] | None:
@@ -386,6 +701,9 @@ class SwordLiveState:
         self.tp_stream_enabled = False
         self.tp_matrix_enabled = False
         self.thumb_hover_enabled = True  # user-toggleable analog thumb hover via Cirque 8x8 capacitance
+        self.pad_noise_guard_enabled = True
+        self._pad_guard = PadNoiseGuard()
+        self.pad_hover_xy = [0.0, 0.0]
         self.tp_z = 0
         self.tp_touch_raw = 0
         self.tp_z_hist = collections.deque(maxlen=120)
@@ -431,7 +749,10 @@ class SwordLiveState:
         self._attiny_guard_synced = False
         self.capscan_compact = False
         self.last_rstc_sr: str | None = None
-        self._cirque_odd = 0
+        self._menu_guard = CapButtonGuard()
+        self._sys_guard = CapButtonGuard()
+        self.cap_menu = 0.0
+        self.cap_sys = 0.0
 
         # Battery / status + Cross-Firmware Translation Bridge
         self.bridge = SwordFirmwareBridge()
@@ -722,16 +1043,15 @@ class SwordLiveState:
             kernel32.CloseHandle(h2)
 
     def _apply_cirque_grid(self, grid: list[int]) -> None:
-        """Apply a 90 deg CW rotated 8x8 Cirque matrix into live visualizer state, filtering striped interference."""
-        if is_cirque_interference(grid):
-            self._cirque_odd += 1
-            if self._cirque_odd <= 2:
-                return
-        self._cirque_odd = 0
+        """Apply a 90 deg CW rotated 8x8 Cirque matrix through PadNoiseGuard (baseline + EMI + spike filter)."""
+        with self.lock:
+            touching = bool(self.btn_mask & ((1 << 20) | (1 << 18)))
+            guard_on = self.pad_noise_guard_enabled
+        clean, hover_z, (hx, hy), rejected = self._pad_guard.process(grid, touching=touching, enabled=guard_on)
         peaks = 0
         for r in range(8):
             for c in range(8):
-                v = grid[r * 8 + c]
+                v = clean[r * 8 + c]
                 if v >= 90:
                     is_pk = True
                     for dr in (-1, 0, 1):
@@ -739,26 +1059,26 @@ class SwordLiveState:
                             if dr == 0 and dc == 0:
                                 continue
                             nr, nc = r + dr, c + dc
-                            if 0 <= nr < 8 and 0 <= nc < 8 and grid[nr * 8 + nc] > v:
+                            if 0 <= nr < 8 and 0 <= nc < 8 and clean[nr * 8 + nc] > v:
                                 is_pk = False
                                 break
                         if not is_pk:
                             break
                     if is_pk:
                         peaks += 1
-        # Noise-gated positive capacitance integral over all 64 cells (0 at rest, rises smoothly on hover & touch)
-        hover_z = sum(v for v in grid if v > 35)
-        peak_v = max(grid)
+        peak_v = max(clean) if clean else 0
+        z_int = int(round(hover_z))
         with self.lock:
-            self.tp_matrix = grid
+            self.tp_matrix = clean
             self.tp_matrix_frames += 1
-            self.tp_matrix_sum = sum(grid)
+            self.tp_matrix_sum = sum(clean)
             self.tp_matrix_max = peak_v
             self.tp_matrix_peaks = peaks
-            self.tp_z = hover_z
-            self.tp_touch_raw = 1 if (self.btn_mask & 0x100000) else (2 if hover_z >= 60 else 0)
+            self.tp_z = z_int
+            self.pad_hover_xy = [round(hx, 3), round(hy, 3)]
+            self.tp_touch_raw = 1 if (self.btn_mask & 0x100000) else (2 if hover_z > PadNoiseGuard.ENTER_Z else 0)
             self.tp_lines += 1
-            self.tp_z_hist.append(hover_z)
+            self.tp_z_hist.append(z_int)
 
     def _poll_cirque_sram_once(self) -> bool:
         """Read live 8x8 processed Cirque 1CA037 capacitance matrix (0x2001AEF4) on legacy 2018-11-09 capscan v1."""
@@ -888,6 +1208,7 @@ class SwordLiveState:
                             if self.attiny_cap_frames == 0 or all(b == 0.0 for b in self.attiny_cap_base):
                                 self.attiny_cap_base = [float(v) for v in vals]
                             self.attiny_cap_frames += 1
+                            self._update_cap_buttons_locked()
                             mode = "F" if grid is not None else "G"
                             self.attiny_cap_status = f"LIVE CAP1617v1 ({mode}) · seq={seq} · frames={self.attiny_cap_frames}"
                         if grid is not None:
@@ -911,6 +1232,7 @@ class SwordLiveState:
                             if self.attiny_cap_frames == 0 or all(b == 0.0 for b in self.attiny_cap_base):
                                 self.attiny_cap_base = [float(v) for v in vals]
                             self.attiny_cap_frames += 1
+                            self._update_cap_buttons_locked()
                             self.attiny_cap_status = f"LIVE CAP1617v1 · seq={seq} · frames={self.attiny_cap_frames}"
                     else:
                         time.sleep(0.1)
@@ -1065,6 +1387,8 @@ class SwordLiveState:
         with self.lock:
             self.attiny_cap_guard = g
             self.attiny_cap_base = [0.0] * 16  # auto re-zero on next frame
+            self._menu_guard.reset()
+            self._sys_guard.reset()
         return self.attiny_cap_guard
 
     def _poll_attiny_cap_once(self) -> tuple[int, list[int]] | None:
@@ -1254,14 +1578,26 @@ class SwordLiveState:
         self.thumb_hover_enabled = bool(enabled)
         with self.lock:
             if not self.thumb_hover_enabled and not self.tp_matrix_enabled and not self.tp_stream_enabled:
+                self._pad_guard.reset()
                 self.tp_z = 0
                 self.tp_matrix = [0] * 64
+                self.pad_hover_xy = [0.0, 0.0]
             self.last_log = (
                 "Thumb Hover: ON (analog Cirque 1CA037 hover + touch)"
                 if self.thumb_hover_enabled
                 else "Thumb Hover: OFF (physical touch-only)"
             )
         return self.thumb_hover_enabled
+
+    def set_pad_noise_guard(self, enabled: bool) -> bool:
+        self.pad_noise_guard_enabled = bool(enabled)
+        with self.lock:
+            self.last_log = (
+                "Pad Noise Guard: ON (adaptive baseline + EMI/spike rejection)"
+                if self.pad_noise_guard_enabled
+                else "Pad Noise Guard: OFF (raw Cirque matrix)"
+            )
+        return self.pad_noise_guard_enabled
 
     def set_trackpad_stream(self, enabled: bool) -> bool:
         if self.bridge.profile.is_20181109:
@@ -1345,6 +1681,16 @@ class SwordLiveState:
         with self.mi03_lock:
             return send_cli_chunked(self.h3, c, 0.55).strip()
 
+    def _update_cap_buttons_locked(self) -> None:
+        """Advance the Menu/System CapButtonGuards once per NEW ATtiny frame (never per snapshot). Must hold self.lock."""
+        d = [self.attiny_cap_raw[i] - self.attiny_cap_base[i] for i in range(16)]
+        grip = max(0.0, d[6])
+        on_pad = bool(self.btn_mask & ((1 << 20) | (1 << 18)))
+        leak_m = min(CAP_MENU_LEAK[1], CAP_MENU_LEAK[0] * grip)
+        leak_s = min(CAP_SYS_LEAK[1], CAP_SYS_LEAK[0] * grip)
+        self.cap_menu = round(self._menu_guard.step(d[4], leak_m, *CAP_MENU_RANGE, on_pad), 3)
+        self.cap_sys = round(self._sys_guard.step(d[7], leak_s, *CAP_SYS_RANGE, on_pad), 3)
+
     def _compute_fingers_locked(self) -> dict[str, float]:
         """Compute normalized 0.0..1.0 finger curls + capacitive button touch from live ATtiny1617 + Cirque."""
         pad_click = bool(self.btn_mask & (1 << 18))
@@ -1354,7 +1700,11 @@ class SwordLiveState:
         elif pad_touch:
             thumb = 0.85 if self.thumb_hover_enabled else 1.0
         elif self.thumb_hover_enabled and self.tp_matrix_frames > 0:
-            thumb = round(max(0.0, min(0.78, (self.tp_z - 60.0) / 900.0)), 3)
+            if self.tp_z <= PadNoiseGuard.ENTER_Z:
+                thumb = 0.0
+            else:
+                u = max(0.0, min(1.0, (self.tp_z - PadNoiseGuard.ENTER_Z) / 855.0))
+                thumb = round(0.78 * u * (1.35 - 0.35 * u), 3)
         else:
             thumb = 0.0
         if self.attiny_cap_frames <= 0:
@@ -1372,8 +1722,8 @@ class SwordLiveState:
             "middle": norm(d[6], 15.0, 520.0),
             "ring": norm(ring_avg, 5.0, 62.0),
             "pinky": norm(pinky_sig, 5.0, 65.0),
-            "cap_menu": norm(d[4], 6.0, 36.0),
-            "cap_sys": norm(d[7], 6.0, 26.0),
+            "cap_menu": self.cap_menu,
+            "cap_sys": self.cap_sys,
         }
 
     def snapshot(self) -> dict[str, Any]:
@@ -1410,6 +1760,8 @@ class SwordLiveState:
                 "tp_stream": self.tp_stream_enabled,
                 "tp_matrix_on": self.tp_matrix_enabled,
                 "thumb_hover": self.thumb_hover_enabled,
+                "pad_noise_guard": self.pad_noise_guard_enabled,
+                "pad_hover_xy": list(self.pad_hover_xy),
                 "tp_matrix": list(self.tp_matrix),
                 "tp_matrix_frames": self.tp_matrix_frames,
                 "tp_matrix_sum": self.tp_matrix_sum,
@@ -1531,6 +1883,10 @@ class Handler(BaseHTTPRequestHandler):
             en = STATE.set_thumb_hover(bool(req.get("enabled", True)))
             self._send_json({"ok": True, "enabled": en})
             return
+        if self.path == "/api/pad_noise_guard":
+            en = STATE.set_pad_noise_guard(bool(req.get("enabled", True)))
+            self._send_json({"ok": True, "enabled": en})
+            return
         if self.path == "/api/gpio_watch":
             en = STATE.set_gpio_watch(bool(req.get("enabled", False)))
             self._send_json({"ok": True, "enabled": en})
@@ -1542,6 +1898,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/attiny_zero":
             with STATE.lock:
                 STATE.attiny_cap_base = [float(v) for v in STATE.attiny_cap_raw]
+                STATE._menu_guard.reset()
+                STATE._sys_guard.reset()
             self._send_json({"ok": True})
             return
         if self.path == "/api/attiny_guard":
