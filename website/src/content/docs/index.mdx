@@ -15,8 +15,9 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
     Zero shell opening, zero soldering, zero third-party proprietary binaries. Full silicon-verified characterization of all <code>8</code> onboard chips on both hands, discovery of the hidden <code>nRF52832 ↔ ATtiny1617</code> UART0 bridge, and brick-proof differential CVD finger tracking.
   </p>
   <div class="su-cta-row">
+    <a class="su-btn su-btn--primary" href="https://github.com/phystools/swordunlock/releases/latest">Download SwordUnlockSetup.exe &#8599;</a>
     <a class="su-btn su-btn--primary" href="/swordunlock/guides/app-and-vr-drivers/">Windows App &amp; VR Drivers &rarr;</a>
-    <a class="su-btn su-btn--primary" href="/swordunlock/story/how-we-got-here/">How We Got Here &rarr;</a>
+    <a class="su-btn" href="/swordunlock/story/how-we-got-here/">How We Got Here</a>
     <a class="su-btn" href="/swordunlock/guides/manual-setup/">Manual Setup &amp; Flashing</a>
     <a class="su-btn" href="/swordunlock/hardware/board-architecture/">8-Chip Architecture</a>
     <a class="su-btn" href="/swordunlock/firmware/cap1617-capsense/">CAP1617v1 Firmware</a>
@@ -66,17 +67,34 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
 
 ## Quick Start
 
-:::note[Windows Installer, VR Drivers &amp; Verification Status]
-`SwordUnlockSetup.exe`, `driver_swordunlock` (OpenVR), and `XR_API_LAYER_PHYSTOOLS_swordunlock_hand_tracking` (OpenXR) are built, passing **168 C# + C++ OpenVR/OpenXR tests**, and live-verified on both attached Left &amp; Right hardware + real SteamVR (including the 90.25-minute closed &amp; open SteamVR soak, dual-hand ~30–31 Hz `audio f`/`audio g` + CH4/CH7 AFTER RMS captures, full-battery `--target=nrf52` `bm_vrc_post_guarded` verification, and `0 / 50` phantom hover `PadNoiseGuard` verification). See **[Windows App, 3D Viewer &amp; VR Drivers](/swordunlock/guides/app-and-vr-drivers/)** for screenshots, settings, and the complete verified-vs-pending matrix.
+:::note[Download Pre-Compiled Release vs. Building From Source]
+**End users:** Download pre-compiled **`SwordUnlockSetup.exe`** from **[GitHub Releases](https://github.com/phystools/swordunlock/releases/latest)** — only **SteamVR** is needed (**zero .NET, zero Python, zero WSL**). Because it is unsigned, Windows SmartScreen may prompt (*More info &rarr; Run anyway*). At runtime it performs clean-room in-memory patching against your local SteamVR Watchman images and optionally loads local Pimax render models (clean fallback geometry is built in).
+
+`SwordUnlockSetup.exe`, `driver_swordunlock` (OpenVR), and `XR_API_LAYER_PHYSTOOLS_swordunlock_hand_tracking` (OpenXR) pass **174 C# + C++ OpenVR/OpenXR + Python builder tests** and are live-verified on both attached Left &amp; Right hardware + real SteamVR. See **[Windows App, 3D Viewer &amp; VR Drivers](/swordunlock/guides/app-and-vr-drivers/)** for screenshots, settings, and the complete verified-vs-pending matrix.
 :::
 
 <Tabs>
-  <TabItem label="Build Windows App & Drivers">
+  <TabItem label="Download Release (End Users)">
+    ```powershell
+    # 1. Download SwordUnlockSetup.exe + SHA256SUMS.txt from:
+    #    https://github.com/phystools/swordunlock/releases/latest
+    #    (Needs only SteamVR installed — zero .NET, zero Python, zero WSL!)
+
+    # 2. Optional: verify SHA-256 checksum
+    Get-FileHash .\SwordUnlockSetup.exe -Algorithm SHA256
+
+    # 3. Launch the installer & 3D live viewer (or preview without hardware via --demo)
+    .\SwordUnlockSetup.exe
+    .\SwordUnlockSetup.exe --demo
+    ```
+  </TabItem>
+  <TabItem label="Build From Source">
     ```powershell
     git clone https://github.com/phystools/swordunlock.git
     cd swordunlock
 
-    # Builds firmware payloads (if missing), NativeAOT service, OpenVR & OpenXR drivers, runs 168+ tests, and packs dist\SwordUnlockSetup.exe
+    # Uses native avr-gcc / arm-none-eabi-gcc on PATH OR auto-detects any WSL Ubuntu/Debian distro
+    # Builds firmware payloads (if missing), NativeAOT service, OpenVR & OpenXR drivers, runs all tests, and packs dist\SwordUnlockSetup.exe
     powershell -ExecutionPolicy Bypass -File build.ps1 -Test
 
     # Preview the 3D live viewer with dual demo hands (no controller required)
@@ -92,7 +110,7 @@ import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
   </TabItem>
   <TabItem label="Build & Flash CAP1617v1">
     ```powershell
-    # 1. Build open-source ATtiny1617 CAP1617v1 firmware (WSL + gcc-avr / binutils-avr -> 37 pages / 2,368 B)
+    # 1. Build open-source ATtiny1617 CAP1617v1 firmware (native avr-gcc on PATH or any WSL distro -> 37 pages / 2,368 B)
     python firmware/attiny1617/build_attiny_capsense.py
 
     # 2. Flash ATtiny1617 (0x0800..0x113F) atomically over pure USB & stream 16 electrodes

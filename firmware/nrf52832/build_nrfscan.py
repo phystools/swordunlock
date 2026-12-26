@@ -3,73 +3,112 @@ Automatically extracts the base Watchman v3 radio image from your local SteamVR 
 so zero third-party proprietary binaries are ever stored in this repository.
 """
 from __future__ import annotations
-import os
-import shutil
+
+from pathlib import Path
 import struct
 import subprocess
+import sys
 import zlib
-from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if str(HERE.parent) not in sys.path:
+    sys.path.insert(0, str(HERE.parent))
+
+from _toolchain import (  # noqa: E402
+    ToolchainError,
+    enforce_lf,
+    find_steamvr_firmware,
+    format_subprocess_failure,
+    print_error,
+    resolve_toolchain,
+    win_to_wsl,
+    write_lf_text,
+)
+
 BASE_ADDR = 0x00001000
 HOOK_ADDR = 0x00005B56
 PAYLOAD_ADDR = 0x00006850
 VERSION_WORD = 0x5A873A13
+STEAMVR_RADIO_RELPATH = r"tools\lighthouse\firmware\watchman_v3\watchmanv3_module_20180216_v1518811657.fw"
+REQUIRED_TOOLS = (
+    "arm-none-eabi-gcc",
+    "arm-none-eabi-as",
+    "arm-none-eabi-ld",
+    "arm-none-eabi-objcopy",
+)
+OPTIONAL_TOOLS = ("arm-none-eabi-size",)
 
-STEAMVR_RADIO_CANDIDATES = [
-    Path(r"C:\Program Files (x86)\Steam\steamapps\common\SteamVR\tools\lighthouse\firmware\watchman_v3\watchmanv3_module_20180216_v1518811657.fw"),
-    Path(r"C:\Program Files\Steam\steamapps\common\SteamVR\tools\lighthouse\firmware\watchman_v3\watchmanv3_module_20180216_v1518811657.fw"),
-]
-
-
-def win_to_wsl(p: Path) -> str:
-    s = str(p.resolve())
-    if len(s) >= 2 and s[1] == ":":
-        return f"/mnt/{s[0].lower()}{s[2:].replace(os.sep, '/')}"
-    return s.replace(os.sep, "/")
+NRF_HOOK_ASM = ".syntax unified\n.thumb\n.globl _start\n_start:\nbeq.n ok73\nb.w hook\nnop\n"
 
 
 def find_base_radio_raw() -> bytes:
-    for cand in STEAMVR_RADIO_CANDIDATES:
-        if cand.exists():
-            fw = cand.read_bytes()
-            magic, ftype, plen, crc = struct.unpack_from("<4I", fw, len(fw) - 56)
-            assert magic == 0xC0DEA1DE and ftype == 6, "Unexpected Watchman radio .fw header"
-            payload = fw[:plen]
-            assert (zlib.crc32(payload) & 0xFFFFFFFF) == crc
-            return payload
-    raise FileNotFoundError(
-        "Could not locate local SteamVR watchmanv3_module_20180216_v1518811657.fw. "
-        "Install SteamVR or pass STEAMVR_DIR environment variable."
-    )
+    cand = find_steamvr_firmware(STEAMVR_RADIO_RELPATH)
+    fw = cand.read_bytes()
+    magic, ftype, plen, crc = struct.unpack_from("<4I", fw, len(fw) - 56)
+    assert magic == 0xC0DEA1DE and ftype == 6, "Unexpected Watchman radio .fw header"
+    payload = fw[:plen]
+    assert (zlib.crc32(payload) & 0xFFFFFFFF) == crc
+    return payload
 
 
 def main() -> int:
-    for f in (HERE / "nrfscan.c", HERE / "nrfscan.ld"):
-        f.write_bytes(f.read_bytes().replace(b"\r\n", b"\n"))
+    enforce_lf((HERE / "nrfscan.c", HERE / "nrfscan.ld"))
 
-    build_cmd = (
-        "arm-none-eabi-gcc -mcpu=cortex-m4 -mthumb -Os -ffreestanding -nostdlib -fno-builtin "
-        "-fno-tree-loop-distribute-patterns -Wall -Wextra -Werror -T nrfscan.ld -Wl,--gc-sections nrfscan.c -o nrfscan.elf && "
-        "arm-none-eabi-objcopy -O binary nrfscan.elf nrfscan.bin && "
-        "arm-none-eabi-size nrfscan.elf && "
-        "printf '.syntax unified\\n.thumb\\n.globl _start\\n_start:\\nbeq.n ok73\\nb.w hook\\nnop\\n' > nrf_hook.s && "
-        "arm-none-eabi-as -mcpu=cortex-m4 -mthumb nrf_hook.s -o nrf_hook.o && "
-        "arm-none-eabi-ld -Ttext=0x00005b56 --defsym=ok73=0x00005b5e --defsym=hook=0x00006850 nrf_hook.o -o nrf_hook.elf && "
-        "arm-none-eabi-objcopy -O binary nrf_hook.elf nrf_hook.bin"
-    )
-    if shutil.which("arm-none-eabi-gcc"):
-        r = subprocess.run(["bash", "-c", build_cmd], cwd=str(HERE), capture_output=True, text=True)
-    else:
-        r = subprocess.run(
-            ["wsl", "-d", "Ubuntu-24.04", "--", "bash", "-c", f"cd '{win_to_wsl(HERE)}' && {build_cmd}"],
-            capture_output=True,
-            text=True,
+    try:
+        tc = resolve_toolchain(
+            REQUIRED_TOOLS,
+            optional_tools=OPTIONAL_TOOLS,
+            target_name="nRF52832 nrfscan firmware",
         )
-    print(r.stdout)
-    if r.returncode != 0:
-        print("STDERR:", r.stderr)
-        return r.returncode
+        tc.run(
+            [
+                "arm-none-eabi-gcc",
+                "-mcpu=cortex-m4",
+                "-mthumb",
+                "-Os",
+                "-ffreestanding",
+                "-nostdlib",
+                "-fno-builtin",
+                "-fno-tree-loop-distribute-patterns",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-T",
+                "nrfscan.ld",
+                "-Wl,--gc-sections",
+                "nrfscan.c",
+                "-o",
+                "nrfscan.elf",
+            ],
+            cwd=HERE,
+        )
+        tc.run(["arm-none-eabi-objcopy", "-O", "binary", "nrfscan.elf", "nrfscan.bin"], cwd=HERE)
+        if tc.has_tool("arm-none-eabi-size"):
+            size_res = tc.run(["arm-none-eabi-size", "nrfscan.elf"], cwd=HERE, check=False)
+            if size_res.returncode == 0 and size_res.stdout:
+                print(size_res.stdout.rstrip())
+
+        write_lf_text(HERE / "nrf_hook.s", NRF_HOOK_ASM)
+        tc.run(["arm-none-eabi-as", "-mcpu=cortex-m4", "-mthumb", "nrf_hook.s", "-o", "nrf_hook.o"], cwd=HERE)
+        tc.run(
+            [
+                "arm-none-eabi-ld",
+                "-Ttext=0x00005b56",
+                "--defsym=ok73=0x00005b5e",
+                "--defsym=hook=0x00006850",
+                "nrf_hook.o",
+                "-o",
+                "nrf_hook.elf",
+            ],
+            cwd=HERE,
+        )
+        tc.run(["arm-none-eabi-objcopy", "-O", "binary", "nrf_hook.elf", "nrf_hook.bin"], cwd=HERE)
+    except ToolchainError as exc:
+        print_error(str(exc))
+        return 1
+    except subprocess.CalledProcessError as exc:
+        print_error(format_subprocess_failure(exc))
+        return exc.returncode or 1
 
     nrf_code = (HERE / "nrfscan.bin").read_bytes()
     patch = (HERE / "nrf_hook.bin").read_bytes()
@@ -92,9 +131,14 @@ def main() -> int:
     # Note: lighthouse_watchman_update.exe --target=nrf52 appends its own 56B footer, so pass the raw .bin!
     raw_out = HERE / "watchmanv3_module_nrfscan_raw.bin"
     raw_out.write_bytes(payload)
-    print(f"Built {raw_out.name} ({len(payload)} B, Radio ver=0x{VERSION_WORD:08x}) — READY for --target=nrf52!")
+    print(
+        f"Built {raw_out.name} ({len(payload)} B, Radio ver=0x{VERSION_WORD:08x}) "
+        f"[{tc.describe()}] — READY for --target=nrf52!"
+    )
     return 0
 
+
+__all__ = ["BASE_ADDR", "HERE", "HOOK_ADDR", "PAYLOAD_ADDR", "VERSION_WORD", "find_base_radio_raw", "main", "win_to_wsl"]
 
 if __name__ == "__main__":
     raise SystemExit(main())

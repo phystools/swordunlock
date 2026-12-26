@@ -1,9 +1,31 @@
-# Builds dist\SwordUnlockSetup.exe. Needs the .NET 8 SDK, Visual Studio 2022 Build Tools with C++,
-# and compiled open-source firmware payloads under firmware/ (auto-built via Python if missing).
+# Builds dist\SwordUnlockSetup.exe from source.
+# End users do NOT need to run this script: download pre-compiled SwordUnlockSetup.exe from GitHub Releases
+# (https://github.com/phystools/swordunlock/releases).
+# Building from source needs: .NET 8 SDK, Visual Studio 2022 Build Tools with C++, SteamVR,
+# Python 3, and native avr-gcc + arm-none-eabi-gcc on PATH (or any WSL Ubuntu/Debian distro).
 param([switch]$Test, [switch]$RebuildFirmware)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 function Invoke-Step([string]$Name, [scriptblock]$Body) { Write-Host "== $Name"; & $Body; if ($LASTEXITCODE) { throw "$Name failed ($LASTEXITCODE)" } }
+
+function Resolve-Python {
+    foreach ($candidate in @('python', 'py')) {
+        $cmd = Get-Command $candidate -ErrorAction SilentlyContinue
+        if (-not $cmd) { continue }
+        # Skip Microsoft Store alias stub if a real interpreter is available
+        if ($cmd.Source -like '*\WindowsApps\python*.exe') { continue }
+        return $cmd.Source
+    }
+    $fallback = Get-Command python -ErrorAction SilentlyContinue
+    if ($fallback) { return $fallback.Source }
+    return $null
+}
+
+if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+    throw "The .NET 8 SDK ('dotnet') was not found on PATH. Install the .NET 8 SDK to build from source, or download pre-compiled SwordUnlockSetup.exe from https://github.com/phystools/swordunlock/releases."
+}
+
+$py = Resolve-Python
 
 # Auto-build open-source firmware payloads on a fresh clone (generated *.bin/*.fw are excluded from git).
 $samOutputs = @('firmware\samg55\capscan.bin', 'firmware\samg55\hook.bin', 'firmware\samg55\rftap_hook.bin', 'firmware\samg55\rfpace_hook.bin', 'firmware\samg55\bmvrc_hook.bin')
@@ -19,14 +41,12 @@ $fwTargets = @(
 )
 $needFw = @($fwTargets | Where-Object { $RebuildFirmware -or ($_.Outputs | Where-Object { -not (Test-Path $_) }).Count -gt 0 })
 if ($needFw.Count -gt 0) {
-    $py = Get-Command python -ErrorAction SilentlyContinue
-    if (-not $py) { $py = Get-Command py -ErrorAction SilentlyContinue }
     if (-not $py) {
         $scripts = ($needFw | ForEach-Object { $_.Script }) -join ', '
-        throw "Missing compiled firmware payloads and Python was not found in PATH. Install Python 3 + arm-none-eabi-gcc/avr-gcc (or WSL Ubuntu) + SteamVR, then run: $scripts"
+        throw "Missing compiled firmware payloads and Python 3 was not found on PATH. Install Python 3 + native arm-none-eabi-gcc/avr-gcc on PATH (or any WSL Ubuntu/Debian distro with gcc-avr + gcc-arm-none-eabi; set WSL_DISTRO if needed) + SteamVR, then re-run build.ps1 or run: $scripts. (End users can download pre-compiled SwordUnlockSetup.exe from https://github.com/phystools/swordunlock/releases.)"
     }
     foreach ($t in $needFw) {
-        Invoke-Step "Firmware ($($t.Name))" { & $py.Source $t.Script }
+        Invoke-Step "Firmware ($($t.Name))" { & $py $t.Script }
         $missing = @($t.Outputs | Where-Object { -not (Test-Path $_) })
         if ($missing.Count -gt 0) { throw "Firmware build '$($t.Script)' did not produce: $($missing -join ', ')" }
     }
@@ -36,7 +56,10 @@ $env:PATH = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer;$env:PAT
 Invoke-Step 'Drivers' { cmd /c drivers\build.cmd }
 Invoke-Step 'Tracking service' { dotnet publish service -c Release -o build\service --nologo -v q }
 if ($Test) {
-    # The suites do not depend on each other, so they run together while the installer is packed.
+    if ($py -and (Test-Path 'tests\test_firmware_builders.py')) {
+        Invoke-Step 'Firmware builder tests' { & $py -m unittest discover -s tests -p "test_*.py" -v }
+    }
+    # The native/C# suites do not depend on each other, so they run together while the installer is packed.
     Invoke-Step 'Build core tests' { dotnet build tests\core -c Release --nologo -v q }
     $suites = @(@('build\drivers\bin\native_test.exe'), @('build\drivers\bin\layer_test.exe'), @('tests\core\bin\Release\net8.0-windows\SwordUnlock.Tests.exe', "`"$PSScriptRoot`"")) | ForEach-Object {
         $a = @{ FilePath = (Resolve-Path $_[0]); PassThru = $true; NoNewWindow = $true }; if ($_.Count -gt 1) { $a.ArgumentList = $_[1] }

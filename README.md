@@ -2,6 +2,7 @@
 
 **Pure-USB dual-hand Pimax Sword (`SWORD_MB_R_DVT2` & `SWORD_MB_L`) hardware unlock, open-source 16-channel `ATtiny1617` finger-tracking firmware (`CAP1617v1`), self-contained Windows GUI installer & 3D live viewer (`SwordUnlockSetup.exe`), and native SteamVR OpenVR + OpenXR drivers.**
 
+- **Pre-Compiled Windows Release:** [Download `SwordUnlockSetup.exe` (GitHub Releases)](https://github.com/phystools/swordunlock/releases/latest)
 - **Documentation:** [https://phystools.github.io/swordunlock/](https://phystools.github.io/swordunlock/)
 - **Organization:** [phystools](https://github.com/phystools)
 - **License:** [MITNC-1.0](LICENSE)
@@ -57,16 +58,35 @@ Through exhaustive non-invasive USB hardware characterization across all 8 onboa
 
 ## Quick Start
 
+### 1. End Users — Download Pre-Compiled Release (Recommended)
+
+Most users **do not need to build from source**. Download **`SwordUnlockSetup.exe`** directly from **[GitHub Releases](https://github.com/phystools/swordunlock/releases/latest)**:
+
+- **Requirements:** Windows 10/11 (x64) and **SteamVR** only — **zero .NET runtime, zero Python, and zero WSL required**.
+- **SmartScreen note:** Because `SwordUnlockSetup.exe` is an unsigned open-source binary, Windows SmartScreen may show a warning (*More info → Run anyway*). Verify the SHA-256 against `SHA256SUMS.txt` on the release page.
+- **Clean-room runtime patching & models:** `SwordUnlockSetup.exe` bundles only our open-source C/C#/C++ components and Valve's BSD-3-Clause hand mesh (`THIRD_PARTY_NOTICES.txt`). At runtime it reads stock Watchman v3 base firmware directly from your own local SteamVR installation and patches it in memory — and optionally loads Pimax render models from a local folder (clean fallback geometry is built in).
+- **Preview without hardware:** Run `.\SwordUnlockSetup.exe --demo` to try the 60 FPS 3D live viewer with dual animated demo hands.
+
+### 2. Building From Source (Developers & Contributors)
+
+Needs Windows x64, **.NET 8 SDK**, **Visual Studio 2022 Build Tools with C++**, **Python 3.10+**, **SteamVR** (set `STEAMVR_DIR` if on a non-standard drive), and **either**:
+- **Native Windows/Linux cross-compilers on `PATH`** (`avr-gcc` >= 12 / Microchip AVR 8-bit Toolchain >= 3.6 + `arm-none-eabi-gcc`) — invoked directly with **zero WSL and zero `bash`**, **or**
+- **Any WSL Ubuntu/Debian distro** (auto-detected via default distro or `wsl -l -q`; set `WSL_DISTRO=<name>` to pick a specific distro):
+  ```powershell
+  wsl.exe --install Ubuntu
+  # Inside WSL:
+  # sudo apt update && sudo apt install -y gcc-avr binutils-avr avr-libc gcc-arm-none-eabi binutils-arm-none-eabi
+  ```
+
 ```powershell
-# 1. Build Windows GUI installer, NativeAOT service, OpenVR & OpenXR drivers, and run all tests
-#    (Needs Windows x64, .NET 8 SDK, Visual Studio 2022 C++ Build Tools; auto-builds missing firmware payloads or pass -RebuildFirmware)
+# 1. Build firmware payloads (auto-built if missing, or pass -RebuildFirmware), NativeAOT service,
+#    OpenVR & OpenXR drivers, run all C++/C#/Python tests, and pack dist\SwordUnlockSetup.exe
 powershell -ExecutionPolicy Bypass -File build.ps1 -Test
 
-#    Try the built-in 3D viewer immediately with demo hands (zero controller required):
-.\dist\SwordUnlockSetup.exe --demo
-
-# 2. Or build open-source ATtiny1617 CAP1617v1 firmware (WSL + gcc-avr / binutils-avr -> 37 pages / 2,368 B)
-python firmware/attiny1617/build_attiny_capsense.py
+# 2. Or build individual open-source firmware targets directly (native PATH or any auto-detected WSL distro):
+python firmware/attiny1617/build_attiny_capsense.py   # -> 37 pages / 2,368 B
+python firmware/samg55/build_capscan.py               # -> watchmanv3_app_20181109_capscan.fw (<= 139,000 B)
+python firmware/nrf52832/build_nrfscan.py             # -> watchmanv3_module_nrfscan_raw.bin (31,936 B)
 
 # 3. Flash CAP1617v1 over pure USB (manual CLI workflow)
 python host/swordunlock/flash_capsense.py

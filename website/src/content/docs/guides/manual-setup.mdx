@@ -3,8 +3,8 @@ title: Manual Setup & Flashing
 description: Step-by-step pure-USB manual workflow for both Left (SWORD_MB_L) and Right (SWORD_MB_R_DVT2) controllers — Debug Config, 4208 mV Li-Po guard, -Bw3 0x81020006 HWID migration, capscan/nrfscan, and 37-page CAP1617v1 flashing
 ---
 
-:::note[Prefer the Windows GUI Installer &amp; VR Drivers?]
-A self-contained Windows GUI installer, native 60 FPS dual-hand 3D live viewer, SteamVR OpenVR driver, and OpenXR `XR_EXT_hand_tracking` layer (`SwordUnlockSetup.exe`) are now available — see **[Windows App, 3D Viewer &amp; VR Drivers](/swordunlock/guides/app-and-vr-drivers/)** (note that GUI stock-unit unlocking is still pending a first live run on an unmodded controller). Both **Right (`SWORD_MB_R_DVT2`)** and **Left (`SWORD_MB_L`)** controllers have been fully unlocked and verified over pure USB using the manual CLI workflow below.
+:::note[Prefer the Pre-Compiled Windows GUI Installer &amp; VR Drivers?]
+End users do **not** need Python, WSL, or cross-compilers: download the pre-compiled **`SwordUnlockSetup.exe`** from **[GitHub Releases](https://github.com/phystools/swordunlock/releases/latest)** (needs only SteamVR; see **[Windows App, 3D Viewer &amp; VR Drivers](/swordunlock/guides/app-and-vr-drivers/)** — note that GUI stock-unit unlocking is still pending a first live run on an unmodded controller). Both **Right (`SWORD_MB_R_DVT2`)** and **Left (`SWORD_MB_L`)** controllers have been fully unlocked and verified over pure USB using the manual CLI workflow below.
 :::
 
 ---
@@ -57,7 +57,7 @@ python host/swordunlock/switch_official_fw.py --status
 
 ## Step 3 — Build &amp; Flash the Pure-USB Bridge (`capscan` + `nrfscan`)
 
-Build both open-source bridge images using your local SteamVR base binaries and WSL (`gcc-arm-none-eabi`). `build_capscan.py` enforces Watchman v3's **`139,264 B` (`0x22000`) `scratchpad` staging partition ceiling** (`assert len(fw) <= 139000`) and enables single-chunk `audio g` / `audio f` compact scans, `RSTC_SR` reset diagnostics, and `do_peek` `ERR_ADDR` bounds checking:
+Build both open-source bridge images using your local SteamVR base binaries (set `STEAMVR_DIR` if SteamVR is on a custom drive) and either **native `arm-none-eabi-gcc` on `PATH`** (invoked directly, zero WSL) or **any auto-detected WSL Ubuntu/Debian distro** (`gcc-arm-none-eabi`; set `WSL_DISTRO=<name>` to pick a specific distro). `build_capscan.py` enforces Watchman v3's **`139,264 B` (`0x22000`) `scratchpad` staging partition ceiling** (`assert len(fw) <= 139000`) and enables single-chunk `audio g` / `audio f` compact scans, `RSTC_SR` reset diagnostics, and `do_peek` `ERR_ADDR` bounds checking:
 
 ```powershell
 # 1. Build ATSAMG55 capscan CLI hook & flash via SteamVR updater

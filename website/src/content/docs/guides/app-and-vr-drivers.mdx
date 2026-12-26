@@ -7,23 +7,33 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 **`SwordUnlockSetup.exe`** packages the entire dual-hand Pimax Sword user stack into a single self-contained Windows x64 executable (~68 MB): guided pure-USB unlocking, a native 60 FPS dual-hand 3D live viewer, a lightweight background tracking service (`swordunlock_service.exe`), a native **SteamVR OpenVR driver (`driver_swordunlock`)**, and an **OpenXR `XR_EXT_hand_tracking` implicit API layer**.
 
-End users need **only SteamVR installed** — **zero .NET runtime, zero Python, and zero WSL** are required at runtime.
+End users need **only SteamVR installed** — **zero .NET runtime, zero Python, and zero WSL** are required at runtime. Download the pre-compiled **`SwordUnlockSetup.exe`** directly from **[GitHub Releases](https://github.com/phystools/swordunlock/releases/latest)** (only contributors need to compile from source).
 
-:::note[Unsigned Binary &amp; Current Verification Scope]
-`SwordUnlockSetup.exe` is currently built locally and is not code-signed, so Windows SmartScreen may show a warning. Both **Right (`SWORD_MB_R_DVT2`)** and **Left (`SWORD_MB_L`)** controllers have been unlocked and verified over pure USB, and the service, 3D viewer, OpenVR driver, and OpenXR layer have been verified live on real SteamVR and Left hardware. Several items — including unlocking a fresh stock controller through the GUI wizard, physical Lighthouse base-station 6-DOF mirroring, and in-game testing in VRChat — are **not yet run** and are explicitly tracked in the [Verified vs. Pending Test Matrix](#5-verified-vs-pending-test-matrix) below.
+:::note[Unsigned Binary, Clean-Room Patching &amp; Current Verification Scope]
+- **SmartScreen warning expected:** Pre-compiled `SwordUnlockSetup.exe` releases are not code-signed, so Windows SmartScreen will show an unrecognized-app prompt (*More info &rarr; Run anyway*). Always verify the download against `SHA256SUMS.txt` on the release page.
+- **Clean-room runtime patching:** `SwordUnlockSetup.exe` contains zero Valve or Pimax proprietary binaries. When unlocking a controller, it reads the stock Watchman v3 base images directly from your local SteamVR install and applies our open-source patches in memory, and optionally loads local Pimax render models (with clean built-in fallback geometry).
+- **Verification scope:** Both **Right (`SWORD_MB_R_DVT2`)** and **Left (`SWORD_MB_L`)** controllers have been unlocked and verified over pure USB, and the service, 3D viewer, OpenVR driver, and OpenXR layer have been verified live on real SteamVR and Left hardware. Several items — including unlocking a fresh stock controller through the GUI wizard, physical Lighthouse base-station 6-DOF mirroring, and in-game testing in VRChat — are **not yet run** and are explicitly tracked in the [Verified vs. Pending Test Matrix](#5-verified-vs-pending-test-matrix) below.
 :::
 
 ---
 
-## 1. Building `SwordUnlockSetup.exe` &amp; CLI Switches
+## 1. Download Release (or Build From Source) &amp; CLI Switches
 
-Building from source requires **Windows x64**, the **.NET 8 SDK**, **Visual Studio 2022 Build Tools with C++**, and the compiled clean-room firmware payloads under `firmware/` (`capscan.bin`, `nrfscan.bin`, and `attiny1617_capsense_64p.bin`). See [Building From Source](/swordunlock/firmware/building-from-source/) for the firmware toolchain steps.
+### Option A — Download Pre-Compiled Release (Recommended for End Users)
+
+1. Go to **[GitHub Releases](https://github.com/phystools/swordunlock/releases/latest)** and download **`SwordUnlockSetup.exe`** (plus `SHA256SUMS.txt` if you want to verify the SHA-256 hash).
+2. Make sure **SteamVR** is installed on your PC.
+3. Run `SwordUnlockSetup.exe` (click *More info &rarr; Run anyway* on the SmartScreen prompt if shown), or preview the 3D viewer without hardware via `.\SwordUnlockSetup.exe --demo`.
+
+### Option B — Building From Source (Developers)
+
+Building from source requires **Windows x64**, the **.NET 8 SDK**, **Visual Studio 2022 Build Tools with C++**, **Python 3.10+**, **SteamVR**, and either **native `avr-gcc` + `arm-none-eabi-gcc` on `PATH`** or **any WSL Ubuntu/Debian distro** (auto-detected; zero hardcoded distro names). See [Building From Source](/swordunlock/firmware/building-from-source/) for full toolchain steps.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1 -Test
 ```
 
-`build.ps1 -Test` automatically builds any missing clean-room firmware payloads (or pass `-RebuildFirmware` to force-rebuild them), compiles the C++17 OpenVR driver and OpenXR layer (`drivers/build.cmd`), publishes the NativeAOT tracking service (`service/`), runs all three automated test suites in parallel (`native_test.exe`, `layer_test.exe`, and `SwordUnlock.Tests.exe` — **174** core tests), and publishes the single-file installer to `dist\SwordUnlockSetup.exe` (`68.2 MB`).
+`build.ps1 -Test` automatically builds any missing clean-room firmware payloads (or pass `-RebuildFirmware` to force-rebuild them), compiles the C++17 OpenVR driver and OpenXR layer (`drivers/build.cmd`), publishes the NativeAOT tracking service (`service/`), runs all automated test suites (`test_firmware_builders.py`, `native_test.exe`, `layer_test.exe`, and `SwordUnlock.Tests.exe` — **174** core tests), and publishes the single-file installer to `dist\SwordUnlockSetup.exe` (`~68 MB`).
 
 ### Command-Line Arguments
 
